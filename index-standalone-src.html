@@ -1,0 +1,751 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Flash Attention — the IO-aware lecture</title>
+<link rel="stylesheet" href="styles.css">
+<template id="__bundler_thumbnail" data-bg-color="#0A0D35">
+  <svg viewBox="0 0 1200 800" xmlns="http://www.w3.org/2000/svg">
+    <rect width="1200" height="800" fill="#0A0D35"/>
+    <!-- Lightning bolt mark + grid -->
+    <g transform="translate(600 400)">
+      <g opacity="0.18" stroke="#1FA8F0" stroke-width="2" fill="none">
+        <rect x="-260" y="-160" width="520" height="320" rx="6"/>
+        <line x1="-260" y1="-80" x2="260" y2="-80"/>
+        <line x1="-260" y1="0"   x2="260" y2="0"/>
+        <line x1="-260" y1="80"  x2="260" y2="80"/>
+        <line x1="-130" y1="-160" x2="-130" y2="160"/>
+        <line x1="0"    y1="-160" x2="0"    y2="160"/>
+        <line x1="130"  y1="-160" x2="130"  y2="160"/>
+      </g>
+      <path d="M -40 -180 L -90 30 L -20 30 L -50 200 L 90 -10 L 20 -10 L 80 -180 Z"
+            fill="#1FA8F0" stroke="#6EC8F8" stroke-width="3" stroke-linejoin="round"/>
+    </g>
+    <text x="600" y="660" text-anchor="middle"
+          font-family="ui-sans-serif, system-ui, sans-serif"
+          font-size="44" font-weight="800" fill="#FFFFFF" letter-spacing="-1">
+      Flash Attention
+    </text>
+    <text x="600" y="710" text-anchor="middle"
+          font-family="ui-monospace, monospace"
+          font-size="18" fill="#6B7396" letter-spacing="3">
+      THE IO-AWARE LECTURE
+    </text>
+  </svg>
+</template>
+</head>
+<body style="margin:0;background:#000;">
+<deck-stage width="1920" height="1080">
+
+  <!-- =================================================================
+       01 · TITLE
+       ================================================================= -->
+  <section class="slide-title" data-label="01 Title">
+    <div>
+      <div class="title-mark">FEL ČVUT · Lecture · Attention Systems</div>
+    </div>
+    <div>
+      <h1>Flash<br><em>Attention.</em></h1>
+      <div class="subtitle">The bottleneck nobody wrote into the math —<br>and the IO-aware fix that quietly broke open the long-context era.</div>
+    </div>
+    <div class="footer">
+      <div>Dao · Fu · Ermon · Rudra · Ré</div>
+      <div>arXiv 2205.14135 · NeurIPS 2022</div>
+      <div>28 slides · 7 chapters</div>
+    </div>
+    <!-- Circuit accent -->
+    <svg class="title-circuit" viewBox="0 0 540 360" fill="none" stroke="#1FA8F0" stroke-width="1.4" aria-hidden="true">
+      <path d="M40 320 L40 240 L120 240 L120 180 L220 180 L220 120 L340 120 L340 60 L500 60"/>
+      <path d="M40 280 L100 280 L100 220 L180 220 L180 160 L280 160 L280 100 L420 100"/>
+      <path d="M60 320 L60 200 L160 200 L160 140 L260 140 L260 80 L380 80 L380 40 L500 40"/>
+      <circle cx="40" cy="240" r="4" fill="#1FA8F0"/>
+      <circle cx="120" cy="180" r="4" fill="#1FA8F0"/>
+      <circle cx="220" cy="120" r="4" fill="#1FA8F0"/>
+      <circle cx="340" cy="60" r="4" fill="#1FA8F0"/>
+      <circle cx="500" cy="60" r="5" fill="#1FA8F0"/>
+      <circle cx="180" cy="160" r="3" fill="#1FA8F0"/>
+      <circle cx="280" cy="100" r="3" fill="#1FA8F0"/>
+      <rect x="450" y="200" width="60" height="30" fill="none"/>
+      <rect x="460" y="210" width="40" height="10" fill="#1FA8F0" opacity="0.6"/>
+    </svg>
+  </section>
+
+  <!-- =================================================================
+       02 · The textbook formula
+       ================================================================= -->
+  <section class="slide-content" data-label="02 Textbook formula">
+    <div class="kicker-row">
+      <span class="chip"><span class="num">01 ·</span> Hardware ≠ Math</span>
+      <span class="kicker-rule"></span>
+    </div>
+    <h2 class="title">The textbook formula looks <em>innocent.</em></h2>
+    <p class="lede mt-4" style="max-width:1400px;">Three matrices — query (<span class="cyan">Q</span>), key (<span class="cyan">K</span>), value (<span class="cyan">V</span>) — and one line of algebra. Roughly <em>4N²d</em> FLOPs. On an A100 capable of 312 trillion FLOPs per second, even a long sequence should finish in milliseconds.</p>
+
+    <div class="formula mt-8" style="margin-top:60px;">
+      <span style="color:var(--fg-dim);">Attention(Q, K, V) =</span> <span class="accent">softmax</span>(<span style="color:var(--fg)">Q · Kᵀ</span> / √d) · <span style="color:var(--fg)">V</span>
+    </div>
+
+    <p class="lede mt-6" style="font-size:28px;color:var(--fg-muted);max-width:1500px;">And yet — it doesn't. Training a transformer with long context is famously slow, famously memory-hungry, and famously OOMs the moment N pushes past a few thousand. Something is wrong with this picture.</p>
+  </section>
+
+  <!-- =================================================================
+       03 · Where the time goes (quiz)
+       ================================================================= -->
+  <section class="slide-content" data-label="03 Where the time goes">
+    <div class="kicker-row">
+      <span class="chip"><span class="num">01 ·</span> Diagnose first</span>
+      <span class="kicker-rule"></span>
+    </div>
+    <h2 class="title">Where does the time <em>actually</em> go?</h2>
+
+    <div class="quiz mt-8" style="margin-top:48px;">
+      <p class="quiz-prompt">When standard attention runs on a real GPU, what consumes the most wall-clock time?</p>
+      <div class="choices">
+        <button class="choice" data-q="q1" data-correct="false"><span class="key">A</span><span>Multiplying Q by Kᵀ — the biggest matrix product.</span></button>
+        <button class="choice" data-q="q1" data-correct="false"><span class="key">B</span><span>Computing softmax — exponentials are expensive.</span></button>
+        <button class="choice" data-q="q1" data-correct="true"><span class="key">C</span><span>Reading and writing the intermediate N×N matrices to GPU main memory.</span></button>
+        <button class="choice" data-q="q1" data-correct="false"><span class="key">D</span><span>Multiplying the attention weights by V at the end.</span></button>
+      </div>
+      <div class="feedback" id="fb-q1">
+        <strong>Correct intuition</strong>
+        The matrix multiplications are fast — GPUs are <em style="color:var(--cyan);font-style:normal">built</em> for them. The softmax is small. The actual time-sink is the N×N attention matrix being written to main memory and then read back, twice. On an A100 at sequence length 1K, attention spends more wall-clock time on these reads and writes than on the matrix multiplications themselves.
+      </div>
+    </div>
+  </section>
+
+  <!-- =================================================================
+       04 · Roofline — FLOP-rich, bandwidth-poor (interactive)
+       ================================================================= -->
+  <section class="slide-content" data-label="04 FLOP-rich bandwidth-poor">
+    <div class="kicker-row">
+      <span class="chip"><span class="num">01 ·</span> The constraint</span>
+      <span class="kicker-rule"></span>
+    </div>
+    <h2 class="title">FLOP-rich, <em>bandwidth-poor.</em></h2>
+    <p class="lede mt-4" style="max-width:1400px;">Modern GPUs can do 312 TFLOPs/s but only stream 1.5 TB/s from main memory. An algorithm's wall-clock time is governed by whichever side runs out first. <em>Arithmetic intensity</em> — FLOPs per byte moved — decides the regime.</p>
+
+    <div class="card mt-6" style="margin-top:44px;padding:40px 48px;">
+      <div style="display:grid;grid-template-columns:auto 1fr 100px;gap:24px;align-items:center;">
+        <span class="lbl" style="font-family:var(--mono);font-size:22px;color:var(--fg-muted);white-space:nowrap;">Arithmetic intensity &nbsp;<span style="color:var(--fg-dim);font-size:18px;">(FLOPs / byte)</span></span>
+        <input type="range" id="rl-knob" min="0.5" max="400" step="0.5" value="2">
+        <span class="val" id="rl-val" style="font-family:var(--mono);font-size:32px;color:var(--cyan);font-weight:600;text-align:right;">2.0</span>
+      </div>
+
+      <div style="margin-top:36px;display:grid;gap:22px;">
+        <div>
+          <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:10px;"><span style="font-family:var(--mono);font-size:20px;color:var(--fg-muted);">Compute time</span><span style="font-family:var(--mono);font-size:22px;color:var(--cyan);font-weight:600;" id="rl-comp">2%</span></div>
+          <div style="height:14px;background:var(--bg-deeper);border-radius:7px;overflow:hidden;"><div id="rl-comp-bar" style="height:100%;width:2%;background:var(--cyan);transition:width 0.25s ease;"></div></div>
+        </div>
+        <div>
+          <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:10px;"><span style="font-family:var(--mono);font-size:20px;color:var(--fg-muted);">Memory time &nbsp;<span style="color:var(--fg-dim);font-size:16px;">(HBM)</span></span><span style="font-family:var(--mono);font-size:22px;color:var(--warn);font-weight:600;" id="rl-bw">98%</span></div>
+          <div style="height:14px;background:var(--bg-deeper);border-radius:7px;overflow:hidden;"><div id="rl-bw-bar" style="height:100%;width:98%;background:var(--warn);transition:width 0.25s ease;"></div></div>
+        </div>
+      </div>
+
+      <p id="rl-verdict" class="mt-6" style="font-size:24px;margin-top:32px;line-height:1.5;color:var(--fg);">Drag the slider. Standard attention sits around AI ≈ 2 — deep in memory-bound territory.</p>
+    </div>
+  </section>
+
+  <!-- =================================================================
+       05 · The numbers
+       ================================================================= -->
+  <section class="slide-stat" data-label="05 The numbers">
+    <div>
+      <div class="eyebrow">The result, in two numbers</div>
+      <div class="bignum">2–4×</div>
+      <div class="bignum-cap">end-to-end training speedup<br><span style="color:var(--fg-dim)">— exact attention, same outputs</span></div>
+    </div>
+    <div>
+      <div class="bignum indigo" style="font-size:340px;color:var(--cyan-soft);">10–20×</div>
+      <div class="bignum-cap" style="margin-top:24px;">memory reduction<br><span style="color:var(--fg-dim)">— sequence length 2K to 4K</span></div>
+      <div class="aside indigo mt-6" style="margin-top:48px;font-size:22px;line-height:1.5;">
+        <div class="lbl">Two things to hold</div>
+        <strong>(1)</strong> Attention is memory-bound, not compute-bound. &nbsp;<strong>(2)</strong> Flash attention is <em style="color:var(--cyan);font-style:normal">exact</em> — same numbers, fewer trips to HBM.
+      </div>
+    </div>
+  </section>
+
+  <!-- =================================================================
+       06 · SECTION 02 — A GPU has two memories
+       ================================================================= -->
+  <section class="slide-section" data-label="06 § A GPU has two memories">
+    <div class="left">
+      <div class="ch-label">Chapter 02</div>
+      <div class="ch-num">02</div>
+      <div class="ch-tag">The hardware view</div>
+    </div>
+    <div>
+      <h2>A GPU has<br><em>two</em> memories.</h2>
+      <p class="lede mt-4" style="font-size:30px;max-width:760px;">When you say "GPU memory" you mean HBM — the 40 or 80 GB that fills up. But each streaming multiprocessor also has its own SRAM. The numbers are jarring.</p>
+    </div>
+  </section>
+
+  <!-- =================================================================
+       07 · Memory hierarchy diagram
+       ================================================================= -->
+  <section class="slide-content" data-label="07 Memory hierarchy">
+    <div class="kicker-row">
+      <span class="chip"><span class="num">02 ·</span> The hierarchy</span>
+      <span class="kicker-rule"></span>
+    </div>
+    <h2 class="title">The memory hierarchy <em>nobody mentions.</em></h2>
+
+    <div class="mem-diagram mt-8" style="margin-top:60px;">
+      <div class="mem-row">
+        <div class="mem-label">HBM<span class="sub">Main GPU memory</span></div>
+        <div class="mem-bar-wrap">
+          <div class="mem-bar hbm"></div>
+        </div>
+        <div class="mem-cap">40–80 GB &nbsp;·&nbsp; 1.5–2.0 TB/s</div>
+      </div>
+      <div class="mem-row">
+        <div class="mem-label">L2 cache<span class="sub">Shared on-die</span></div>
+        <div class="mem-bar-wrap">
+          <div class="mem-bar l2"></div>
+        </div>
+        <div class="mem-cap">~40 MB &nbsp;·&nbsp; ~5 TB/s</div>
+      </div>
+      <div class="mem-row">
+        <div class="mem-label">SRAM<span class="sub">Per-SM, programmer-controlled</span></div>
+        <div class="mem-bar-wrap">
+          <div class="mem-bar sram"></div>
+        </div>
+        <div class="mem-cap">192 KB × 108 SMs &nbsp;·&nbsp; ~19 TB/s</div>
+      </div>
+    </div>
+
+    <div class="aside indigo mt-6" style="margin-top:44px;">
+      <div class="lbl">Why SRAM specifically</div>
+      The L2 also sits on-die and is also fast — but you can't tell it what to keep. <em style="color:var(--cyan);font-style:normal">SRAM is the lever flash attention pulls</em> because the programmer orchestrates it explicitly.
+    </div>
+  </section>
+
+  <!-- =================================================================
+       08 · SRAM in two facts
+       ================================================================= -->
+  <section class="slide-stat" data-label="08 SRAM in two facts">
+    <div>
+      <div class="eyebrow">SRAM, relative to HBM</div>
+      <div class="bignum">10×</div>
+      <div class="bignum-cap">faster</div>
+    </div>
+    <div>
+      <div class="eyebrow">SRAM, relative to HBM</div>
+      <div class="bignum indigo" style="color:var(--cyan-soft);">200,000×</div>
+      <div class="bignum-cap">smaller</div>
+      <p style="font-size:26px;margin-top:60px;color:var(--fg-muted);line-height:1.5;max-width:700px;">That's the entire game. If your data lives in SRAM when you compute on it, you fly. If you round-trip through HBM, you crawl.</p>
+    </div>
+  </section>
+
+  <!-- =================================================================
+       09 · How big does the attention matrix get?
+       ================================================================= -->
+  <section class="slide-content" data-label="09 Attention matrix scaled">
+    <div class="kicker-row">
+      <span class="chip"><span class="num">02 ·</span> The size problem</span>
+      <span class="kicker-rule"></span>
+    </div>
+    <h2 class="title">How fast it <em>leaves SRAM behind.</em></h2>
+    <p class="lede mt-4">For sequence length N and one attention head, the score matrix S = QKᵀ has N² entries. Try a few values of N.</p>
+
+    <div class="slider-widget mt-8" style="margin-top:48px;">
+      <div class="card">
+        <div class="card-label">Pick a sequence length</div>
+        <div class="slider-row" style="margin-top:20px;">
+          <span class="lbl">N = 128</span>
+          <input type="range" id="mem-slider" min="7" max="14" value="10" step="1">
+          <span class="val" id="mem-N">N = 1K</span>
+        </div>
+        <p style="font-size:22px;color:var(--fg-muted);margin-top:32px;line-height:1.45;">Sliders track <span class="code-inline">2⁷ = 128</span> through <span class="code-inline">2¹⁴ = 16K</span>. Single head, fp32. Multiply by heads × layers × batch for the real damage.</p>
+      </div>
+      <div class="readout">
+        <div class="ro-label">One attention matrix (fp32)</div>
+        <div class="ro-value" id="mem-size">4.0 MB</div>
+        <div class="ro-bar"><div class="ro-bar-fill" id="mem-fill" style="width:30%;"></div></div>
+        <div id="mem-ratio" style="margin-top:18px;font-family:var(--mono);font-size:22px;color:var(--cyan);font-weight:600;">20× larger than SRAM</div>
+        <div class="ro-msg" id="mem-msg"><strong>20× too large</strong> for one SM's SRAM. Must live in HBM.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- =================================================================
+       10 · SECTION 03 — What naive attention does
+       ================================================================= -->
+  <section class="slide-section" data-label="10 § What naive attention does">
+    <div class="left">
+      <div class="ch-label">Chapter 03</div>
+      <div class="ch-num">03</div>
+      <div class="ch-tag">Trace the bytes</div>
+    </div>
+    <div>
+      <h2>What naive attention<br><em>does</em> to your GPU.</h2>
+      <p class="lede mt-4" style="font-size:30px;max-width:760px;">The formula looks like one operation. On the GPU it's four, and each one round-trips through HBM. Let's count.</p>
+    </div>
+  </section>
+
+  <!-- =================================================================
+       11 · Trace the bytes
+       ================================================================= -->
+  <section class="slide-content" data-label="11 Trace the bytes">
+    <div class="kicker-row">
+      <span class="chip"><span class="num">03 ·</span> HBM traffic, byte by byte</span>
+      <span class="kicker-rule"></span>
+    </div>
+    <h2 class="title" style="font-size:60px;">Standard attention, <em>traced.</em></h2>
+    <p class="lede mt-2" style="font-size:24px;max-width:1500px;margin-top:14px;">Q, K, V each have shape (N, d). Watch how often the N×N matrix crosses the wire.</p>
+
+    <div class="io-trace mt-6" style="margin-top:36px;">
+      <div class="io-step heavy">
+        <div class="io-num">Step<span class="big">01</span></div>
+        <div class="io-op">S = Q · Kᵀ<span class="descr">Read Q, K from HBM → write the N×N score matrix S back to HBM.</span></div>
+        <div class="io-cost heavy"><span class="label">HBM elements</span>2Nd&nbsp; +&nbsp; <span style="color:var(--warn)">N²</span></div>
+      </div>
+      <div class="io-step heavy">
+        <div class="io-num">Step<span class="big">02</span></div>
+        <div class="io-op">P = softmax(S)<span class="descr">Read S from HBM, normalize row-wise, write the N×N probability matrix P back to HBM.</span></div>
+        <div class="io-cost heavy"><span class="label">HBM elements</span><span style="color:var(--warn)">N² + N²</span></div>
+      </div>
+      <div class="io-step heavy">
+        <div class="io-num">Step<span class="big">03</span></div>
+        <div class="io-op">O = P · V<span class="descr">Read P and V from HBM, write the output O back to HBM.</span></div>
+        <div class="io-cost heavy"><span class="label">HBM elements</span><span style="color:var(--warn)">N²</span>&nbsp; +&nbsp; 2Nd</div>
+      </div>
+    </div>
+
+    <div class="io-total mt-4" style="margin-top:24px;">
+      <div style="display:grid;grid-template-columns:auto auto 1fr;gap:36px;align-items:center;">
+        <div style="white-space:nowrap;">Total HBM traffic <span style="color:var(--fg-dim)">→</span></div>
+        <div class="num" style="white-space:nowrap;">≈ 3N² + 4Nd</div>
+        <div style="color:var(--fg-muted);">The N×N matrix is read or written <em style="color:var(--warn);font-style:normal">three times</em> — and discarded after step 3.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- =================================================================
+       12 · The quadratic culprit (quiz)
+       ================================================================= -->
+  <section class="slide-content" data-label="12 The quadratic culprit">
+    <div class="kicker-row">
+      <span class="chip"><span class="num">03 ·</span> Locate the cost</span>
+      <span class="kicker-rule"></span>
+    </div>
+    <h2 class="title">The <em>quadratic</em> culprit.</h2>
+
+    <div class="quiz mt-8" style="margin-top:48px;">
+      <p class="quiz-prompt">At long sequence length, which single quantity dominates HBM traffic?</p>
+      <div class="choices">
+        <button class="choice" data-q="q2" data-correct="false"><span class="key">A</span><span>Q and K — they're the inputs.</span></button>
+        <button class="choice" data-q="q2" data-correct="false"><span class="key">B</span><span>V — it's read alongside the huge P matrix.</span></button>
+        <button class="choice" data-q="q2" data-correct="true"><span class="key">C</span><span>The intermediate N×N matrices S and P — written and re-read, never kept.</span></button>
+        <button class="choice" data-q="q2" data-correct="false"><span class="key">D</span><span>The output O — every position contributes to it.</span></button>
+      </div>
+      <div class="feedback" id="fb-q2">
+        <strong>Yes — and that's the lever</strong>
+        Q, K, V, and O are all (N, d) — they scale <em>linearly</em> in N. S and P are (N, N) — they scale <em>quadratically</em>. For N=4096 and d=64, that's a 64× difference per matrix. The plan writes itself: <span class="cyan">never materialize S and P in HBM</span>.
+      </div>
+    </div>
+  </section>
+
+  <!-- =================================================================
+       13 · SECTION 04 — The softmax that won't tile
+       ================================================================= -->
+  <section class="slide-section" data-label="13 § Softmax won't tile">
+    <div class="left">
+      <div class="ch-label">Chapter 04</div>
+      <div class="ch-num">04</div>
+      <div class="ch-tag">Why the obvious fix fails</div>
+    </div>
+    <div>
+      <h2>The softmax<br>that <em>won't</em> tile.</h2>
+      <p class="lede mt-4" style="font-size:30px;max-width:760px;">SRAM is megabytes. S is megabytes too. So tile it — compute a chunk at a time. Except: the softmax wants to see the whole row before it can normalize.</p>
+    </div>
+  </section>
+
+  <!-- =================================================================
+       14 · The softmax depends on the whole row
+       ================================================================= -->
+  <section class="slide-content" data-label="14 Softmax depends on whole row">
+    <div class="kicker-row">
+      <span class="chip"><span class="num">04 ·</span> Numerical reminder</span>
+      <span class="kicker-rule"></span>
+    </div>
+    <h2 class="title">The <em>whole row</em> is in the denominator.</h2>
+    <p class="lede mt-4" style="max-width:1500px;">In practice we always subtract the row maximum first — <span class="code-inline">exp(100)</span> overflows in float16. So the actual formula used everywhere is:</p>
+
+    <div class="formula mt-6" style="margin-top:44px;">
+      softmax(x)<sub>i</sub> &nbsp;=&nbsp; <span class="accent">exp(x<sub>i</sub> − m)</span> / <span class="accent">∑<sub>j</sub> exp(x<sub>j</sub> − m)</span>,&nbsp;&nbsp;&nbsp; m = max(x)
+    </div>
+
+    <p class="lede mt-6" style="margin-top:44px;max-width:1500px;font-size:28px;">Both the numerator and the denominator depend on <em>every</em> element of the row. Split the row into two halves and compute each independently — and the two halves disagree on what "max" means.</p>
+  </section>
+
+  <!-- =================================================================
+       15 · The tiling problem (quiz)
+       ================================================================= -->
+  <section class="slide-content" data-label="15 Tiling problem">
+    <div class="kicker-row">
+      <span class="chip"><span class="num">04 ·</span> The trap</span>
+      <span class="kicker-rule"></span>
+    </div>
+    <h2 class="title">What goes <em>wrong</em> with tiling?</h2>
+
+    <div class="quiz mt-8" style="margin-top:44px;">
+      <p class="quiz-prompt">You compute softmax of the first half using its own max. The second half arrives. What breaks?</p>
+      <div class="choices">
+        <button class="choice" data-q="q3" data-correct="false"><span class="key">A</span><span>Nothing — softmax is row-wise; tiles are independent.</span></button>
+        <button class="choice" data-q="q3" data-correct="true"><span class="key">B</span><span>Tile 2 may contain a larger value than tile 1, invalidating both max and partial sum from tile 1.</span></button>
+        <button class="choice" data-q="q3" data-correct="false"><span class="key">C</span><span>The numerator changes — exp() doesn't compose across tiles.</span></button>
+        <button class="choice" data-q="q3" data-correct="false"><span class="key">D</span><span>Floating-point precision drifts between the two halves.</span></button>
+      </div>
+      <div class="feedback" id="fb-q3">
+        <strong>That's the trap</strong>
+        Tile 1's max might be 3; tile 2's max might be 7. Now tile 1's exponentials were all computed against the wrong reference point, and its partial sum is wrong too. You can't just sum partial softmaxes — you'd be summing apples and pears.
+      </div>
+    </div>
+
+    <p class="lede mt-6" style="margin-top:36px;font-size:24px;max-width:1500px;">This is why approximate methods — Linformer, Reformer, Performer, sparse attention — were the only thing on the table for years. None produced consistent wall-clock speedups, because GPU memory wasn't really their target.</p>
+  </section>
+
+  <!-- =================================================================
+       16 · SECTION 05 — The online softmax trick
+       ================================================================= -->
+  <section class="slide-section" data-label="16 § Online softmax">
+    <div class="left">
+      <div class="ch-label">Chapter 05</div>
+      <div class="ch-num">05</div>
+      <div class="ch-tag">The mathematical core</div>
+    </div>
+    <div>
+      <h2>The <em>online</em><br>softmax trick.</h2>
+      <p class="lede mt-4" style="font-size:30px;max-width:760px;">Two scalars per row of the attention matrix. That's the entire price you pay to avoid materializing the N×N matrix in HBM.</p>
+    </div>
+  </section>
+
+  <!-- =================================================================
+       17 · The recurrence
+       ================================================================= -->
+  <section class="slide-content" data-label="17 The recurrence">
+    <div class="kicker-row">
+      <span class="chip"><span class="num">05 ·</span> Three lines</span>
+      <span class="kicker-rule"></span>
+    </div>
+    <h2 class="title">The <em>recurrence.</em></h2>
+    <p class="lede mt-2" style="margin-top:14px;max-width:1500px;font-size:24px;">Running state (<span class="cyan">m, ℓ, O</span>). A new tile arrives with values <span class="code-inline">x_new</span> and <span class="code-inline">v_new</span>. Update in three lines:</p>
+
+    <div class="formula small mt-6" style="margin-top:36px;text-align:left;line-height:2;">
+      <span style="color:var(--fg-dim);">m′</span> &nbsp;=&nbsp; max(m, max(<span class="accent">x_new</span>))<br>
+      <span style="color:var(--fg-dim);">ℓ′</span> &nbsp;=&nbsp; <span style="color:var(--warn);">exp(m − m′)</span> · ℓ &nbsp; + &nbsp; ∑ exp(<span class="accent">x_new</span> − m′)<br>
+      <span style="color:var(--fg-dim);">O′</span> &nbsp;=&nbsp; <span style="color:var(--warn);">exp(m − m′)</span> · O &nbsp; + &nbsp; ∑ exp(<span class="accent">x_new</span> − m′) · <span class="accent">v_new</span>
+    </div>
+
+    <p class="lede mt-6" style="margin-top:36px;font-size:26px;max-width:1500px;">The trick is <span class="warn" style="font-family:var(--mono);font-weight:600;">exp(m − m′)</span>. Whenever the max grows, every term you accumulated before was computed against the <em>old</em> reference. Multiplying by this factor shifts them to the new reference. Algebraically identical to having seen all values at once — but computed one tile at a time.</p>
+  </section>
+
+  <!-- =================================================================
+       18 · Watching it run (step-through)
+       ================================================================= -->
+  <section class="slide-content" data-label="18 Watching it run">
+    <div class="kicker-row">
+      <span class="chip"><span class="num">05 ·</span> Live trace</span>
+      <span class="kicker-rule"></span>
+    </div>
+    <h2 class="title" style="font-size:58px;">Watching it <em>run.</em></h2>
+    <p class="lede mt-2" style="margin-top:14px;font-size:22px;max-width:1500px;">Row of 4 values, in two tiles. Watch the running state evolve.</p>
+
+    <div class="osm-state mt-6" style="margin-top:30px;">
+      <div class="osm-stat" id="osm-m-wrap">
+        <div class="nm">m &nbsp;·&nbsp; running max</div>
+        <div class="vl" id="osm-m">−∞</div>
+      </div>
+      <div class="osm-stat" id="osm-l-wrap">
+        <div class="nm">ℓ &nbsp;·&nbsp; running denominator</div>
+        <div class="vl" id="osm-l">0</div>
+      </div>
+      <div class="osm-stat" id="osm-o-wrap">
+        <div class="nm">O &nbsp;·&nbsp; weighted output</div>
+        <div class="vl" id="osm-o">0</div>
+      </div>
+    </div>
+
+    <div class="osm-tiles">
+      <div class="osm-tile" data-block="1">
+        <div class="tag">Tile 1</div>
+        <div class="vec">x = [1, 3] &nbsp;·&nbsp; v = [1, 2]</div>
+      </div>
+      <div class="osm-tile" data-block="2">
+        <div class="tag">Tile 2</div>
+        <div class="vec">x = [2, 5] &nbsp;·&nbsp; v = [3, 4]</div>
+      </div>
+    </div>
+
+    <div class="osm-narrative empty" id="osm-narrative">
+      Initial state. No tile processed yet. The running statistics m, ℓ, O are at their identity values.
+    </div>
+
+    <div class="osm-controls">
+      <button class="btn" id="osm-next">→ Process tile 1</button>
+      <button class="btn ghost" id="osm-reset">Reset</button>
+    </div>
+  </section>
+
+  <!-- =================================================================
+       19 · SECTION 06 — Assembling the algorithm
+       ================================================================= -->
+  <section class="slide-section" data-label="19 § Assembling the algorithm">
+    <div class="left">
+      <div class="ch-label">Chapter 06</div>
+      <div class="ch-num">06</div>
+      <div class="ch-tag">Tiling × online softmax = flash</div>
+    </div>
+    <div>
+      <h2>Assembling<br>the <em>algorithm.</em></h2>
+      <p class="lede mt-4" style="font-size:30px;max-width:760px;">Tile Q, K, V to fit in SRAM. Use the online softmax to fuse the whole pipeline. The N×N matrix never touches HBM.</p>
+    </div>
+  </section>
+
+  <!-- =================================================================
+       20 · The pseudocode
+       ================================================================= -->
+  <section class="slide-content" data-label="20 The pseudocode">
+    <div class="kicker-row">
+      <span class="chip"><span class="num">06 ·</span> Flash attention, forward</span>
+      <span class="kicker-rule"></span>
+    </div>
+    <h2 class="title" style="font-size:54px;">The <em>full</em> algorithm.</h2>
+    <p class="lede mt-2" style="margin-top:10px;font-size:20px;color:var(--fg-muted);max-width:1500px;">Hover any highlighted line to see what it's doing on the chip.</p>
+
+    <div class="pseudocode mt-4" style="margin-top:24px;">
+<span class="ln cm"># Inputs Q, K, V in HBM with shape (N, d). M = SRAM size.</span>
+<span class="ln empty"></span>
+<span class="ln">B<sub>c</sub> = ⌈M / 4d⌉,&nbsp; B<sub>r</sub> = min(B<sub>c</sub>, d) &nbsp;<span class="cm"># pick block sizes that fit in SRAM</span></span>
+<span class="ln">Split Q into T<sub>r</sub> blocks Q<sub>i</sub> of size (B<sub>r</sub>, d)</span>
+<span class="ln">Split K, V into T<sub>c</sub> blocks K<sub>j</sub>, V<sub>j</sub> of size (B<sub>c</sub>, d)</span>
+<span class="ln empty"></span>
+<span class="ln"><span class="kw">for</span> i = 1 .. T<sub>r</sub>: &nbsp;<span class="cm"># outer loop over output rows</span></span>
+<span class="ln ind"><span class="hl" data-info="Q_i is small — Br rows of dimension d. Once it's in SRAM it stays there for the entire inner loop.">Load Q<sub>i</sub> from HBM to SRAM</span></span>
+<span class="ln ind">Init O<sub>i</sub> ← 0, ℓ<sub>i</sub> ← 0, m<sub>i</sub> ← −∞ &nbsp;<span class="cm">(in SRAM)</span></span>
+<span class="ln empty"></span>
+<span class="ln ind"><span class="kw">for</span> j = 1 .. T<sub>c</sub>: &nbsp;<span class="cm"># inner loop over key/value blocks</span></span>
+<span class="ln ind2"><span class="hl" data-info="Bring one tile of K and V on-chip. We throw it out after this iteration — no need to keep it in HBM.">Load K<sub>j</sub>, V<sub>j</sub> from HBM to SRAM</span></span>
+<span class="ln ind2"><span class="hl" data-info="A small (Br × Bc) matrix product done entirely in SRAM. The N×N attention matrix is never assembled — only this tile of it exists, and only briefly.">S<sub>ij</sub> = Q<sub>i</sub> · K<sub>j</sub>ᵀ</span> &nbsp;<span class="cm">(in SRAM)</span></span>
+<span class="ln ind2"><span class="hl" data-info="The online-softmax recurrence — three lines that reconcile the running state with the new tile, including the all-important exp(m − m′) rescale when the max grows.">m̃ = max(m<sub>i</sub>, rowmax(S<sub>ij</sub>)),&nbsp; P̃<sub>ij</sub> = exp(S<sub>ij</sub> − m̃)</span></span>
+<span class="ln ind2">ℓ̃ = exp(m<sub>i</sub> − m̃)·ℓ<sub>i</sub> + rowsum(P̃<sub>ij</sub>)</span>
+<span class="ln ind2"><span class="hl" data-info="The output accumulator gets the same rescale. After all inner iterations finish, it is exactly the un-normalized weighted sum we want, just waiting for one final division.">O<sub>i</sub> = exp(m<sub>i</sub> − m̃)·O<sub>i</sub> + P̃<sub>ij</sub> · V<sub>j</sub></span></span>
+<span class="ln ind2">m<sub>i</sub> ← m̃, &nbsp;ℓ<sub>i</sub> ← ℓ̃</span>
+<span class="ln empty"></span>
+<span class="ln ind"><span class="hl" data-info="The single final divide by ℓ turns the accumulator into the softmax-weighted output. THIS is the only HBM write per output row.">Write O<sub>i</sub> ← O<sub>i</sub> / ℓ<sub>i</sub> to HBM</span></span>
+<span class="ln ind">Write m<sub>i</sub>, ℓ<sub>i</sub> to HBM &nbsp;<span class="cm">(needed for backward pass)</span></span>
+    </div>
+
+    <div class="pseudocode-info" id="pc-info">Hover any highlighted line above to see what's happening on the chip.</div>
+  </section>
+
+  <!-- =================================================================
+       21 · NEW interactive — animated tile flow
+       ================================================================= -->
+  <section class="slide-content" data-label="21 Tile flow visualization">
+    <div class="kicker-row">
+      <span class="chip"><span class="num">06 ·</span> Watching the kernel breathe</span>
+      <span class="kicker-rule"></span>
+    </div>
+    <h2 class="title" style="font-size:58px;">Tile by tile, <em>on the chip.</em></h2>
+    <p class="lede mt-2" style="margin-top:10px;font-size:22px;max-width:1500px;">The N×N matrix exists conceptually but is never assembled in HBM. Each tile is computed in SRAM, the result is folded into the running state, the tile is discarded.</p>
+
+    <div class="tile-flow mt-6" style="margin-top:30px;">
+      <div class="mem-box">
+        <div class="mb-label">HBM &nbsp;·&nbsp; main memory</div>
+        <div class="matrix-grid" id="tf-hbm"></div>
+        <div style="font-family:var(--mono);font-size:14px;color:var(--fg-dim);letter-spacing:0.1em;text-transform:uppercase;">stays cold</div>
+      </div>
+      <div class="tile-flow-arrow">
+        <div class="arrow-label">stream tile</div>
+        <div class="arrow">→</div>
+        <div class="arrow">→</div>
+        <div class="arrow-label">discard</div>
+      </div>
+      <div class="mem-box">
+        <div class="mb-label" style="color:var(--cyan);">SRAM &nbsp;·&nbsp; on-chip, fused</div>
+        <div class="matrix-grid sram" id="tf-sram"></div>
+        <div style="font-family:var(--mono);font-size:14px;color:var(--cyan);letter-spacing:0.1em;text-transform:uppercase;font-weight:600;">all four ops fuse here</div>
+      </div>
+    </div>
+
+    <div class="tile-flow-meta">
+      <div class="stat"><span class="lbl">Phase</span><span class="v" id="tf-phase">Ready</span></div>
+      <div class="stat"><span class="lbl">Tile</span><span class="v" id="tf-counter">0 / 16</span></div>
+      <div class="stat"><span class="lbl">HBM read</span><span class="v" id="tf-reads">0</span></div>
+    </div>
+
+    <div class="osm-controls" style="margin-top:24px;">
+      <button class="btn" id="tf-play">▶ Stream tiles</button>
+      <button class="btn ghost" id="tf-reset">Reset</button>
+    </div>
+  </section>
+
+  <!-- =================================================================
+       22 · How much we saved (HBM ratio slider)
+       ================================================================= -->
+  <section class="slide-content" data-label="22 How much we saved">
+    <div class="kicker-row">
+      <span class="chip"><span class="num">06 ·</span> The accounting</span>
+      <span class="kicker-rule"></span>
+    </div>
+    <h2 class="title">How much HBM did we <em>save?</em></h2>
+    <p class="lede mt-4" style="max-width:1500px;font-size:26px;">Standard attention does Θ(N² + Nd) HBM accesses. Flash attention does Θ(N²d² / M) — and the ratio depends on N and the SRAM budget. Move the sliders.</p>
+
+    <div class="slider-widget mt-6" style="margin-top:36px;">
+      <div class="card">
+        <div class="card-label">Configure the run</div>
+        <div style="display:grid;gap:22px;margin-top:18px;">
+          <div class="slider-row">
+            <span class="lbl">N</span>
+            <input type="range" id="fa-N" min="9" max="15" value="12" step="1">
+            <span class="val" id="fa-N-v">4K</span>
+          </div>
+          <div class="slider-row">
+            <span class="lbl">SRAM (KB)</span>
+            <input type="range" id="fa-M" min="16" max="256" value="100" step="4">
+            <span class="val" id="fa-M-v">100</span>
+          </div>
+        </div>
+        <p style="font-size:20px;color:var(--fg-muted);margin-top:28px;line-height:1.45;">Head dimension d = 64 throughout. Dao et al. prove a matching lower bound — no exact attention algorithm can asymptotically beat this for a range of SRAM sizes.</p>
+      </div>
+      <div class="readout">
+        <div class="ro-label">Standard ÷ Flash &nbsp;·&nbsp; HBM accesses</div>
+        <div class="ro-value" id="fa-ratio">12.5×</div>
+        <div class="ro-bar"><div class="ro-bar-fill" id="fa-bar" style="width:50%;"></div></div>
+        <div class="ro-msg" id="fa-msg"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- =================================================================
+       23 · SECTION 07 — The recomputation paradox
+       ================================================================= -->
+  <section class="slide-section" data-label="23 § Recomputation paradox">
+    <div class="left">
+      <div class="ch-label">Chapter 07</div>
+      <div class="ch-num">07</div>
+      <div class="ch-tag">Trading FLOPs for memory wins</div>
+    </div>
+    <div>
+      <h2>The recomputation<br><em>paradox.</em></h2>
+      <p class="lede mt-4" style="font-size:30px;max-width:760px;">Standard attention's backward pass needs the attention matrix P. Flash attention never stored it. So how does it get the gradients?</p>
+    </div>
+  </section>
+
+  <!-- =================================================================
+       24 · The backward-pass problem (quiz)
+       ================================================================= -->
+  <section class="slide-content" data-label="24 Backward-pass problem">
+    <div class="kicker-row">
+      <span class="chip"><span class="num">07 ·</span> The strange trick</span>
+      <span class="kicker-rule"></span>
+    </div>
+    <h2 class="title">Where do the <em>gradients</em> come from?</h2>
+
+    <div class="quiz mt-8" style="margin-top:48px;">
+      <p class="quiz-prompt">Flash attention saves only (m<sub>i</sub>, ℓ<sub>i</sub>) per output row — <span class="cyan">O(N) extra memory</span>, not O(N²). How does the backward pass reconstruct what it needs?</p>
+      <div class="choices">
+        <button class="choice" data-q="q4" data-correct="false"><span class="key">A</span><span>Stores P in compressed form using sparsity.</span></button>
+        <button class="choice" data-q="q4" data-correct="false"><span class="key">B</span><span>Approximates gradients using only ℓ and m.</span></button>
+        <button class="choice" data-q="q4" data-correct="true"><span class="key">C</span><span>Re-computes each block of P from scratch using Q, K, m, and ℓ.</span></button>
+        <button class="choice" data-q="q4" data-correct="false"><span class="key">D</span><span>Uses the chain rule to skip the attention matrix entirely.</span></button>
+      </div>
+      <div class="feedback" id="fb-q4">
+        <strong>Right — and it's faster anyway</strong>
+        The backward kernel re-tiles Q and K, recomputes each block S<sub>ij</sub> = Q<sub>i</sub>·K<sub>j</sub>ᵀ, applies exp using the saved m<sub>i</sub>, divides by ℓ<sub>i</sub>. That gives back exactly the same P<sub>ij</sub> the forward pass used. <em style="color:var(--cyan);font-style:normal">Extra FLOPs — zero extra HBM bandwidth.</em> On modern GPUs that trade is a massive win.
+      </div>
+    </div>
+  </section>
+
+  <!-- =================================================================
+       25 · Ranking the ideas (drag-to-reorder)
+       ================================================================= -->
+  <section class="slide-content" data-label="25 Ranking the ideas">
+    <div class="kicker-row">
+      <span class="chip"><span class="num">07 ·</span> Synthesize</span>
+      <span class="kicker-rule"></span>
+    </div>
+    <h2 class="title" style="font-size:60px;">Rank the <em>four ideas.</em></h2>
+    <p class="lede mt-2" style="margin-top:12px;font-size:22px;max-width:1500px;">Drag in order from <em>most</em> central to the speedup down to <em>least</em>. Then check.</p>
+
+    <ul class="dnd-list mt-6" id="dnd-list" style="margin-top:30px;">
+      <li class="dnd-item" draggable="true" data-id="TILING"><span class="handle">⋮⋮</span><span class="rank">01</span><span>Tiling Q, K, V into blocks that fit in SRAM</span></li>
+      <li class="dnd-item" draggable="true" data-id="FUSION"><span class="handle">⋮⋮</span><span class="rank">02</span><span>Kernel fusion — all four ops in one CUDA kernel</span></li>
+      <li class="dnd-item" draggable="true" data-id="ONLINE"><span class="handle">⋮⋮</span><span class="rank">03</span><span>Online softmax (the exp(m − m′) rescaling)</span></li>
+      <li class="dnd-item" draggable="true" data-id="RECOMP"><span class="handle">⋮⋮</span><span class="rank">04</span><span>Recomputing P in the backward pass instead of storing it</span></li>
+    </ul>
+
+    <div class="osm-controls" style="margin-top:24px;">
+      <button class="btn" id="dnd-check">Check order</button>
+      <button class="btn ghost" id="dnd-reset">Reset</button>
+    </div>
+
+    <p id="dnd-feedback" style="margin-top:22px;font-size:22px;line-height:1.5;min-height:60px;"></p>
+  </section>
+
+  <!-- =================================================================
+       26 · What it bought us (big numbers)
+       ================================================================= -->
+  <section class="slide-stat" data-label="26 What it bought us">
+    <div>
+      <div class="eyebrow">Attention kernel on GPT-2</div>
+      <div class="bignum">7.6×</div>
+      <div class="bignum-cap">faster than PyTorch's stock attention</div>
+    </div>
+    <div>
+      <div class="eyebrow">End-to-end training on GPT-2</div>
+      <div class="bignum indigo" style="color:var(--cyan-soft);">3×</div>
+      <div class="bignum-cap">wall-clock training speedup</div>
+      <p style="font-size:26px;line-height:1.5;color:var(--fg-muted);margin-top:60px;max-width:680px;">The downstream effect is bigger than the benchmark. Attention's O(N²) memory cost is what kept transformer context windows at 1K–2K tokens for years. Flash attention made the memory cost <span class="cyan" style="font-weight:600;">O(N)</span>. The long-context era runs on this algorithm.</p>
+    </div>
+  </section>
+
+  <!-- =================================================================
+       27 · Synthesis (final quiz)
+       ================================================================= -->
+  <section class="slide-content" data-label="27 The lesson, generalized">
+    <div class="kicker-row">
+      <span class="chip"><span class="num">07 ·</span> Generalize the lesson</span>
+      <span class="kicker-rule"></span>
+    </div>
+    <h2 class="title">The <em>lesson</em>, generalized.</h2>
+
+    <div class="quiz mt-8" style="margin-top:48px;">
+      <p class="quiz-prompt">Someone claims a new attention variant: <em>less</em> compute, <em>same</em> HBM bandwidth. Compared to flash attention on an A100 — what should you expect?</p>
+      <div class="choices">
+        <button class="choice" data-q="q5" data-correct="false"><span class="key">A</span><span>Faster — fewer FLOPs always means faster.</span></button>
+        <button class="choice" data-q="q5" data-correct="true"><span class="key">B</span><span>Probably slower — attention is memory-bound here; they didn't address the bottleneck.</span></button>
+        <button class="choice" data-q="q5" data-correct="false"><span class="key">C</span><span>The same speed — FLOPs and bandwidth are interchangeable.</span></button>
+        <button class="choice" data-q="q5" data-correct="false"><span class="key">D</span><span>Faster — less compute always means less memory pressure.</span></button>
+      </div>
+      <div class="feedback" id="fb-q5">
+        <strong>That's the lesson</strong>
+        This is why Linformer, Performer, Reformer kept claiming theoretical speedups but failing to beat standard attention in wall-clock time. They reduced FLOPs in a regime where FLOPs weren't the bottleneck. Flash attention attacked the actual constraint — exact, not approximate. <em style="color:var(--cyan);font-style:normal">Hardware is a part of the algorithm.</em>
+      </div>
+    </div>
+  </section>
+
+  <!-- =================================================================
+       28 · The takeaway
+       ================================================================= -->
+  <section class="slide-end" data-label="28 Takeaways">
+    <div class="eyebrow" style="margin-bottom:32px;">You can now defend it</div>
+    <h2>Four facts to <em>walk out with.</em></h2>
+    <p><strong style="color:var(--fg);font-weight:600;">1.</strong>&nbsp;&nbsp;Attention on modern GPUs is memory-bound, not compute-bound.</p>
+    <p><strong style="color:var(--fg);font-weight:600;">2.</strong>&nbsp;&nbsp;HBM and SRAM differ by 10× in speed and 200,000× in size — and only SRAM is programmer-controlled.</p>
+    <p><strong style="color:var(--fg);font-weight:600;">3.</strong>&nbsp;&nbsp;The online softmax recurrence needs only two scalars per row to be exact.</p>
+    <p><strong style="color:var(--fg);font-weight:600;">4.</strong>&nbsp;&nbsp;Recomputation beats storage when FLOPs are cheaper than bandwidth.</p>
+
+    <p style="margin-top:48px;font-size:26px;">Worth following up on: <span class="cyan">FlashAttention-2's parallelization fix, FlashAttention-3's H100 asynchrony, and PagedAttention for KV cache</span>.</p>
+
+    <div class="credits">Dao · Fu · Ermon · Rudra · Ré &nbsp;·&nbsp; NeurIPS 2022 &nbsp;·&nbsp; arXiv 2205.14135</div>
+  </section>
+
+</deck-stage>
+
+<script src="deck-stage.js"></script>
+<script src="interactions.js"></script>
+</body>
+</html>

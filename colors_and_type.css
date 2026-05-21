@@ -1,0 +1,199 @@
+/* =============================================================
+   FEL ČVUT — Design Tokens
+   Single source of truth for colours, type, spacing, radii.
+   Import in any artifact: <link rel="stylesheet" href="../colors_and_type.css">
+   ============================================================= */
+
+/* --- Webfont: Manrope (substitute for proprietary "Technika") --- */
+@import url('https://fonts.googleapis.com/css2?family=Manrope:wght@300;400;500;700;800&display=swap');
+
+:root {
+  /* ---------- Brand colours (theme-agnostic) ---------- */
+  --fel-blue-pantone-300: #005EB8;   /* official ČVUT primary, print scale */
+  --fel-cyan:             #1FA8F0;   /* screen-blue accent, dark theme */
+  --fel-cyan-soft:        #6EC8F8;
+  --fel-indigo:           #4F40E8;   /* footer band, also call-to-attention */
+  --fel-indigo-deep:      #3F30D6;
+
+  /* Neutrals — dark theme */
+  --fel-bg:               #0A0D35;   /* page canvas, near-black navy */
+  --fel-bg-deeper:        #060926;   /* nav, very dark sections */
+  --fel-bg-lift:          #13174A;   /* subtle elevation on dark */
+  --fel-border:           rgba(255,255,255,0.12);
+  --fel-border-strong:    rgba(255,255,255,0.30);
+  --fel-fg:               #FFFFFF;
+  --fel-fg-muted:         #9CA5C2;
+  --fel-fg-dim:           #6B7396;
+
+  /* Neutrals — light theme */
+  --fel-bg-light:         #FFFFFF;
+  --fel-bg-light-soft:    #F4F6FB;
+  --fel-border-light:     rgba(0,0,0,0.12);
+  --fel-fg-light:         #0A0D35;
+  --fel-fg-light-muted:   #4B5470;
+
+  /* Semantic */
+  --fel-link:             var(--fel-cyan);
+  --fel-link-hover:       #4FBEFF;
+  --fel-focus:            var(--fel-cyan);
+
+  /* ---------- Typography ---------- */
+  --fel-font-sans: 'Manrope', 'Technika', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+  --fel-font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+
+  /* Weight tokens (mirror Technika: Light / Book / Regular / Bold) */
+  --fw-light:   300;
+  --fw-book:    400;
+  --fw-regular: 500;
+  --fw-bold:    700;
+
+  /* Type scale — built for 1920 desktop; slightly cinematic at the top */
+  --fs-display:  80px;
+  --fs-h1:       64px;
+  --fs-h2:       40px;
+  --fs-h3:       28px;
+  --fs-h4:       22px;
+  --fs-body-lg:  22px;
+  --fs-body:     18px;
+  --fs-body-sm:  16px;
+  --fs-meta:     14px;
+  --fs-caps-nav: 14px;     /* the all-caps top navigation */
+  --fs-caps-btn: 13px;
+
+  /* Line-heights */
+  --lh-tight:    1.05;
+  --lh-snug:     1.15;
+  --lh-normal:   1.45;
+  --lh-loose:    1.6;
+
+  /* Letter-spacing — only the all-caps surfaces need tracking */
+  --ls-caps:     0.06em;
+  --ls-normal:   0;
+  --ls-tight:    -0.01em;
+
+  /* ---------- Spacing (8-pt grid) ---------- */
+  --sp-1:  4px;
+  --sp-2:  8px;
+  --sp-3:  12px;
+  --sp-4:  16px;
+  --sp-5:  24px;
+  --sp-6:  32px;
+  --sp-7:  48px;
+  --sp-8:  64px;
+  --sp-9:  96px;
+  --sp-10: 128px;
+
+  /* ---------- Radii ---------- */
+  --r-0:    0px;
+  --r-xs:   2px;
+  --r-sm:   4px;
+  --r-md:   6px;       /* upper bound for cards/buttons — brand is rectilinear */
+  --r-pill: 999px;
+
+  /* ---------- Borders ---------- */
+  --bw-hair: 1px;
+  --bw-focus: 2px;
+
+  /* ---------- Shadows (sparingly used; mostly light theme) ---------- */
+  --shadow-none: none;
+  --shadow-sm:   0 1px 2px rgba(0,0,0,0.08);
+  --shadow-md:   0 4px 16px rgba(10,13,53,0.18);
+  --shadow-lg:   0 12px 40px rgba(10,13,53,0.24);
+
+  /* ---------- Motion ---------- */
+  --ease:    cubic-bezier(0.22, 0.61, 0.36, 1);
+  --dur-1:   120ms;
+  --dur-2:   180ms;
+  --dur-3:   260ms;
+
+  /* ---------- Layout ---------- */
+  --content-max:  1100px;
+  --nav-h:        88px;
+}
+
+/* =============================================================
+   Semantic element styles — usable as a baseline.
+   Scope under .fel or apply ad-hoc.
+   ============================================================= */
+
+.fel {
+  background: var(--fel-bg);
+  color: var(--fel-fg);
+  font-family: var(--fel-font-sans);
+  font-size: var(--fs-body);
+  line-height: var(--lh-normal);
+  font-weight: var(--fw-book);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+.fel.light {
+  background: var(--fel-bg-light);
+  color: var(--fel-fg-light);
+}
+
+/* Headings */
+.fel h1, .fel .h1 {
+  font-size: var(--fs-h1);
+  font-weight: var(--fw-bold);
+  line-height: var(--lh-tight);
+  letter-spacing: var(--ls-tight);
+  margin: 0 0 var(--sp-5);
+}
+.fel h2, .fel .h2 {
+  font-size: var(--fs-h2);
+  font-weight: var(--fw-bold);
+  line-height: var(--lh-snug);
+  letter-spacing: var(--ls-tight);
+  margin: 0 0 var(--sp-4);
+}
+.fel h3, .fel .h3 {
+  font-size: var(--fs-h3);
+  font-weight: var(--fw-bold);
+  line-height: var(--lh-snug);
+  margin: 0 0 var(--sp-3);
+}
+.fel h4, .fel .h4 {
+  font-size: var(--fs-h4);
+  font-weight: var(--fw-regular);
+  line-height: var(--lh-snug);
+  margin: 0 0 var(--sp-3);
+}
+
+.fel p, .fel .body {
+  font-size: var(--fs-body-lg);
+  font-weight: var(--fw-book);
+  line-height: var(--lh-normal);
+  color: inherit;
+  margin: 0 0 var(--sp-4);
+}
+.fel .body-sm  { font-size: var(--fs-body-sm); }
+.fel .meta     { font-size: var(--fs-meta); color: var(--fel-fg-muted); }
+.fel .muted    { color: var(--fel-fg-muted); }
+
+/* All-caps nav label */
+.fel .nav-label {
+  font-size: var(--fs-caps-nav);
+  font-weight: var(--fw-bold);
+  letter-spacing: var(--ls-caps);
+  text-transform: uppercase;
+}
+
+/* Links */
+.fel a {
+  color: var(--fel-link);
+  text-decoration: none;
+  transition: color var(--dur-2) var(--ease);
+}
+.fel a:hover { text-decoration: underline; text-underline-offset: 3px; color: var(--fel-link-hover); }
+.fel a:focus-visible {
+  outline: var(--bw-focus) solid var(--fel-focus);
+  outline-offset: 2px;
+  border-radius: var(--r-xs);
+}
+
+/* Code */
+.fel code, .fel pre {
+  font-family: var(--fel-font-mono);
+  font-size: 0.92em;
+}

@@ -1,0 +1,1276 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Flash Attention — the IO-aware fix</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=IBM+Plex+Serif:ital,wght@0,300;0,400;0,500;0,600;1,400&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  /* ============== CSS VARIABLES ============== */
+  :root {
+    /* Palette 2: cool paper + ink-blue (sharp technical) */
+    --paper:      #f5f5f0;
+    --paper-warm: #ebebe3;
+    --ink:        #0d1117;
+    --ink-soft:   #4a4f57;
+    --ink-faint:  #8a8f97;
+    --rule:       #d0d0c8;
+    --accent:     #1d3557;
+    --accent-soft:#7d92ad;
+    --forest:     #264653;
+    --gold:       #c9961f;
+    --good:       #2a6f4a;
+    --bad:        #c0392b;
+    --warn:       #d68910;
+    --shadow: 0 1px 0 rgba(13,17,23,.04), 0 8px 24px -6px rgba(13,17,23,.12);
+
+    /* Pairing B: Instrument Serif + IBM Plex Serif + IBM Plex Mono */
+    --serif: 'Instrument Serif', Georgia, serif;
+    --body:  'IBM Plex Serif', Georgia, serif;
+    --mono:  'IBM Plex Mono', ui-monospace, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0;
+    background: var(--paper); color: var(--ink);
+    font-family: var(--body); font-size: 17px; line-height: 1.65;
+    font-weight: 400;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* faint diagonal hatching texture */
+  body::before {
+    content: ''; position: fixed; inset: 0;
+    pointer-events: none; z-index: 0;
+    background-image:
+      radial-gradient(rgba(13,17,23,.018) 1px, transparent 1px),
+      repeating-linear-gradient(45deg, transparent 0, transparent 4px, rgba(29,53,87,.012) 4px, rgba(29,53,87,.012) 5px);
+    background-size: 4px 4px, auto;
+  }
+
+  /* ============== LAYOUT ============== */
+  .app { display: grid; grid-template-columns: 280px 1fr; min-height: 100vh; position: relative; z-index: 1; }
+  @media (max-width: 900px) {
+    .app { grid-template-columns: 1fr; }
+    .sidebar { position: sticky; top: 0; max-height: 60px; overflow: hidden; transition: max-height .3s; z-index: 10; background: var(--paper-warm); border-bottom: 1px solid var(--rule); }
+    .sidebar.open { max-height: 100vh; overflow-y: auto; }
+    .sidebar-toggle { display: block !important; }
+  }
+
+  /* ============== SIDEBAR ============== */
+  .sidebar {
+    background: var(--paper-warm); border-right: 1px solid var(--rule);
+    padding: 36px 24px; position: sticky; top: 0; height: 100vh; overflow-y: auto;
+  }
+  .sidebar-toggle { display: none; background: none; border: none; font-family: var(--mono); font-size: 13px; color: var(--ink-soft); cursor: pointer; padding: 18px 24px; width: 100%; text-align: left; }
+  .brand { font-family: var(--serif); font-style: italic; font-weight: 400; font-size: 26px; letter-spacing: -0.01em; margin-bottom: 4px; color: var(--accent); line-height: 1.1; }
+  .brand-sub { font-family: var(--mono); font-size: 10px; letter-spacing: 0.18em; text-transform: uppercase; color: var(--ink-faint); margin-bottom: 28px; }
+  .toc { list-style: none; padding: 0; margin: 0; }
+  .toc li { margin-bottom: 2px; }
+  .toc a {
+    display: block; padding: 9px 12px; border-radius: 3px;
+    text-decoration: none; color: var(--ink-soft); font-family: var(--body); font-size: 14px; line-height: 1.3;
+    border-left: 2px solid transparent; transition: all .2s;
+  }
+  .toc a:hover { background: rgba(29,53,87,.06); color: var(--ink); }
+  .toc a.active { color: var(--accent); border-left-color: var(--accent); background: rgba(29,53,87,.05); font-weight: 500; }
+  .toc .num { font-family: var(--mono); font-size: 10px; color: var(--ink-faint); margin-right: 10px; letter-spacing: 0.05em; }
+  .toc a.active .num { color: var(--accent); }
+  .progress-track { margin-top: 28px; padding-top: 20px; border-top: 1px solid var(--rule); }
+  .progress-label { font-family: var(--mono); font-size: 10px; color: var(--ink-faint); letter-spacing: 0.15em; text-transform: uppercase; margin-bottom: 8px; }
+  .progress-bar { height: 3px; background: var(--rule); border-radius: 2px; overflow: hidden; }
+  .progress-fill { height: 100%; background: var(--accent); width: 0%; transition: width .4s ease; }
+
+  /* ============== MAIN ============== */
+  main { padding: 80px 8% 120px; max-width: 880px; }
+
+  /* ============== HERO ============== */
+  .hero { margin-bottom: 80px; padding-bottom: 60px; border-bottom: 1px solid var(--rule); }
+  .hero-eyebrow { font-family: var(--mono); font-size: 11px; letter-spacing: 0.22em; text-transform: uppercase; color: var(--accent); margin-bottom: 16px; }
+  h1.title {
+    font-family: var(--serif); font-weight: 400;
+    font-size: clamp(44px, 7vw, 80px); line-height: 1.0; letter-spacing: -0.015em;
+    margin: 0 0 28px;
+  }
+  h1.title em { font-style: italic; color: var(--accent); }
+  .hero-lede { font-family: var(--body); font-size: 21px; line-height: 1.5; color: var(--ink-soft); max-width: 620px; margin: 0 0 28px; font-weight: 300; }
+  .hero-meta { font-family: var(--mono); font-size: 11px; color: var(--ink-faint); letter-spacing: 0.08em; display: flex; gap: 24px; flex-wrap: wrap; text-transform: uppercase; }
+  .hero-meta span:before { content: '· '; margin-right: 6px; color: var(--gold); }
+  .hero-meta span:first-child:before { content: ''; margin: 0; }
+
+  /* ============== CHAPTERS ============== */
+  .chapter { margin-bottom: 100px; }
+  .chapter-mark { display: flex; align-items: baseline; gap: 16px; margin-bottom: 8px; }
+  .chapter-num { font-family: var(--mono); font-size: 11px; letter-spacing: 0.2em; text-transform: uppercase; color: var(--accent); font-weight: 500; }
+  .chapter-rule { flex: 1; height: 1px; background: var(--rule); }
+  h2.chapter-title {
+    font-family: var(--serif); font-weight: 400;
+    font-size: clamp(34px, 5vw, 52px); line-height: 1.05; letter-spacing: -0.01em;
+    margin: 0 0 14px;
+  }
+  h2.chapter-title em { font-style: italic; color: var(--accent); }
+  .chapter-tag { font-family: var(--mono); font-size: 11px; color: var(--ink-faint); letter-spacing: 0.12em; text-transform: uppercase; margin-bottom: 32px; }
+  h3 { font-family: var(--serif); font-weight: 400; font-size: 28px; letter-spacing: -0.005em; margin: 48px 0 14px; color: var(--ink); line-height: 1.15; }
+  h3 em { font-style: italic; color: var(--forest); }
+  p { margin: 0 0 18px; }
+  p strong { font-weight: 600; color: var(--ink); }
+  blockquote {
+    font-family: var(--serif); font-style: italic; font-weight: 400;
+    font-size: 26px; line-height: 1.3;
+    margin: 32px 0; padding: 8px 0 8px 28px;
+    border-left: 3px solid var(--accent); color: var(--ink);
+  }
+  code {
+    font-family: var(--mono); font-size: 0.85em;
+    background: var(--paper-warm); padding: 2px 6px; border-radius: 3px; color: var(--accent);
+    font-weight: 500;
+  }
+
+  /* ============== INTERACTIVE BLOCKS ============== */
+  .interactive {
+    background: white; border: 1px solid var(--rule); border-radius: 4px;
+    padding: 28px; margin: 28px 0; box-shadow: var(--shadow); position: relative;
+  }
+  .interactive::before {
+    content: 'TRY IT'; position: absolute; top: -8px; left: 24px;
+    background: var(--accent); color: white; font-family: var(--mono);
+    font-size: 9px; letter-spacing: 0.2em; padding: 4px 10px; border-radius: 2px;
+    font-weight: 500;
+  }
+  .interactive.thought::before { content: 'THINK'; background: var(--forest); }
+  .interactive.quiz::before    { content: 'CHECK YOUR INTUITION'; background: var(--gold); color: var(--ink); }
+  .interactive.demo::before    { content: 'LIVE DEMO'; background: var(--forest); }
+  .prompt { font-family: var(--serif); font-size: 21px; font-weight: 400; margin-bottom: 14px; line-height: 1.3; }
+
+  /* multiple choice */
+  .choices { display: grid; gap: 10px; margin-top: 14px; }
+  .choice {
+    background: var(--paper); border: 1.5px solid var(--rule); padding: 14px 18px; border-radius: 3px;
+    cursor: pointer; text-align: left; font-family: var(--body); font-size: 15px; color: var(--ink);
+    transition: all .15s; line-height: 1.4;
+  }
+  .choice:hover { border-color: var(--ink-faint); background: white; }
+  .choice.correct   { border-color: var(--good); background: #e8f3ea; color: var(--good); }
+  .choice.incorrect { border-color: var(--bad);  background: #f5e5e5; color: var(--bad); }
+  .feedback {
+    margin-top: 16px; padding: 16px 18px; border-radius: 3px;
+    background: var(--paper-warm); border-left: 3px solid var(--gold);
+    display: none; font-size: 15px;
+  }
+  .feedback.show { display: block; animation: fadein .3s; }
+  .feedback strong { display: block; margin-bottom: 6px; font-family: var(--mono); font-size: 11px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--accent); font-weight: 500; }
+  @keyframes fadein { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+
+  /* big number */
+  .big-number {
+    font-family: var(--serif); font-weight: 400;
+    font-size: clamp(80px, 16vw, 160px); line-height: 0.95;
+    color: var(--accent); letter-spacing: -0.03em; text-align: center;
+    margin: 32px 0 4px;
+  }
+  .big-number-cap { text-align: center; font-family: var(--mono); font-size: 11px; color: var(--ink-faint); letter-spacing: 0.18em; text-transform: uppercase; margin-bottom: 24px; }
+
+  /* aside callout */
+  .aside {
+    background: var(--paper-warm); border-radius: 4px;
+    padding: 20px 24px; margin: 24px 0;
+    border-left: 3px solid var(--gold); font-size: 15.5px;
+  }
+  .aside-label { font-family: var(--mono); font-size: 10px; letter-spacing: 0.18em; text-transform: uppercase; color: var(--gold); margin-bottom: 8px; font-weight: 600; }
+
+  /* buttons */
+  .btn {
+    background: var(--ink); color: var(--paper); border: none;
+    padding: 11px 20px; font-family: var(--mono); font-size: 11px;
+    letter-spacing: 0.12em; text-transform: uppercase; font-weight: 500;
+    border-radius: 2px; cursor: pointer; transition: all .2s;
+  }
+  .btn:hover { background: var(--accent); transform: translateY(-1px); }
+  .btn.ghost { background: transparent; color: var(--ink); border: 1px solid var(--rule); }
+  .btn.ghost:hover { border-color: var(--accent); color: var(--accent); background: transparent; }
+  .row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+
+  /* small */
+  .small { font-size: 14px; color: var(--ink-soft); }
+
+  /* reveal */
+  .reveal-content { max-height: 0; overflow: hidden; transition: max-height .4s ease; margin-top: 0; }
+  .reveal-content.open { max-height: 2000px; margin-top: 16px; }
+
+  /* slider */
+  .slider-row { display: flex; align-items: center; gap: 16px; margin: 18px 0; flex-wrap: wrap; }
+  input[type=range] {
+    flex: 1; -webkit-appearance: none; appearance: none; min-width: 140px;
+    height: 5px; background: var(--rule); border-radius: 3px; outline: none;
+  }
+  input[type=range]::-webkit-slider-thumb {
+    -webkit-appearance: none; appearance: none;
+    width: 20px; height: 20px; background: var(--accent);
+    border-radius: 50%; cursor: pointer;
+    box-shadow: 0 2px 8px rgba(0,0,0,.25);
+  }
+  input[type=range]::-moz-range-thumb {
+    width: 20px; height: 20px; background: var(--accent);
+    border-radius: 50%; cursor: pointer; border: none;
+  }
+  .slider-value {
+    font-family: var(--mono); font-size: 14px; font-weight: 600;
+    color: var(--accent); min-width: 80px; text-align: right;
+  }
+  .slider-label {
+    font-family: var(--mono); font-size: 11px; color: var(--ink-faint); letter-spacing: 0.05em;
+  }
+
+  /* coupled controls */
+  .cc-grid { display: grid; gap: 12px; margin: 14px 0; }
+  .cc-row { display: grid; grid-template-columns: 110px 1fr 110px; gap: 14px; align-items: center; }
+  @media (max-width: 600px) { .cc-row { grid-template-columns: 80px 1fr 80px; } }
+  .cc-output {
+    margin-top: 18px;
+    padding: 16px 18px;
+    background: var(--paper-warm);
+    border-radius: 3px;
+    border-left: 3px solid var(--accent);
+  }
+  .cc-output-label {
+    font-family: var(--mono);
+    font-size: 11px;
+    letter-spacing: 0.15em;
+    text-transform: uppercase;
+    color: var(--ink-faint);
+  }
+  .cc-output-value {
+    font-family: var(--serif);
+    font-size: 34px;
+    font-weight: 400;
+    color: var(--accent);
+    margin: 4px 0 8px;
+    letter-spacing: -0.01em;
+  }
+  .cc-bar { height: 6px; background: var(--rule); border-radius: 3px; overflow: hidden; }
+  .cc-bar-fill { height: 100%; background: var(--accent); width: 50%; transition: width .15s; }
+
+  /* hover-to-reveal */
+  .htr-formula {
+    font-family: var(--mono);
+    font-size: 17px;
+    padding: 20px 22px;
+    background: var(--paper-warm);
+    border-radius: 4px;
+    text-align: center;
+    line-height: 2.1;
+    margin: 14px 0;
+  }
+  .htr {
+    border-bottom: 2px dotted var(--accent);
+    cursor: help;
+    padding: 1px 4px;
+    transition: background .15s, color .15s;
+    outline: none;
+    border-radius: 2px;
+  }
+  .htr:hover, .htr:focus, .htr.active {
+    background: var(--accent);
+    color: var(--paper);
+    border-bottom-color: transparent;
+  }
+  .htr-info {
+    margin-top: 14px;
+    padding: 14px 16px;
+    background: var(--paper);
+    border-left: 3px solid var(--rule);
+    font-family: var(--body);
+    font-size: 15px;
+    min-height: 56px;
+    color: var(--ink-soft);
+    transition: border-left-color .2s, color .2s;
+  }
+  .htr-info.has-info { border-left-color: var(--accent); color: var(--ink); }
+
+  /* step-by-step demo */
+  .step {
+    border-left: 2px solid var(--rule);
+    padding: 6px 0 6px 20px;
+    margin: 14px 0;
+  }
+  .step.active { border-left-color: var(--accent); }
+  .step-num {
+    font-family: var(--mono);
+    font-size: 11px;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--accent);
+    font-weight: 500;
+    margin-bottom: 4px;
+  }
+  .step-label {
+    font-family: var(--serif);
+    font-size: 18px;
+    margin-bottom: 6px;
+  }
+
+  /* I/O cost grid */
+  .io-grid {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 8px 18px;
+    align-items: center;
+    margin: 10px 0;
+    padding: 12px 16px;
+    background: var(--paper-warm);
+    border-radius: 3px;
+    font-family: var(--mono);
+    font-size: 13px;
+  }
+  .io-grid .io-cost { color: var(--accent); font-weight: 600; }
+  .io-grid .io-cost.heavy { color: var(--bad); }
+
+  /* memory hierarchy diagram */
+  .mem-diagram {
+    margin: 24px 0;
+    background: var(--paper-warm);
+    border-radius: 4px;
+    padding: 24px;
+  }
+  .mem-tier {
+    display: grid;
+    grid-template-columns: 120px 1fr;
+    gap: 20px;
+    align-items: center;
+    padding: 14px 0;
+    border-bottom: 1px dashed var(--rule);
+  }
+  .mem-tier:last-child { border-bottom: none; }
+  .mem-label {
+    font-family: var(--mono);
+    font-size: 13px;
+    letter-spacing: 0.05em;
+    font-weight: 600;
+    color: var(--accent);
+  }
+  .mem-label .mem-sub {
+    display: block;
+    font-size: 10px;
+    color: var(--ink-faint);
+    font-weight: 400;
+    letter-spacing: 0.1em;
+    margin-top: 2px;
+    text-transform: uppercase;
+  }
+  .mem-bar-wrap {
+    position: relative;
+    height: 28px;
+    background: var(--paper);
+    border-radius: 3px;
+    overflow: hidden;
+  }
+  .mem-bar {
+    height: 100%;
+    background: var(--accent);
+    border-radius: 3px;
+    transition: width 1s ease-out;
+  }
+  .mem-bar.bw-hbm { background: var(--accent-soft); width: 10%; }
+  .mem-bar.bw-l2  { background: var(--accent); width: 28%; }
+  .mem-bar.bw-sram { background: var(--ink); width: 95%; }
+  .mem-bar-cap {
+    position: absolute;
+    top: 0;
+    right: 10px;
+    line-height: 28px;
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--ink);
+    letter-spacing: 0.05em;
+  }
+
+  /* algorithm pseudocode */
+  .pseudocode {
+    font-family: var(--mono);
+    font-size: 13px;
+    background: var(--ink);
+    color: var(--paper);
+    padding: 22px 24px;
+    border-radius: 4px;
+    line-height: 1.7;
+    overflow-x: auto;
+    margin: 18px 0;
+  }
+  .pseudocode .kw { color: #ffb86c; font-weight: 600; }
+  .pseudocode .cm { color: #8a8f97; font-style: italic; }
+  .pseudocode .hl { background: rgba(201,150,31,.25); padding: 1px 4px; border-radius: 2px; cursor: help; border-bottom: 1px dotted var(--gold); }
+  .pseudocode .hl:hover, .pseudocode .hl.active { background: var(--gold); color: var(--ink); border-bottom-color: transparent; }
+  .pseudocode .indent { padding-left: 24px; display: block; }
+  .pseudocode .indent2 { padding-left: 48px; display: block; }
+
+  /* drag-to-reorder */
+  .dnd-list { list-style: none; padding: 0; margin: 14px 0; display: grid; gap: 8px; }
+  .dnd-item {
+    background: var(--paper-warm);
+    padding: 14px 16px;
+    border-radius: 3px;
+    border-left: 3px solid var(--rule);
+    font-family: var(--body);
+    font-size: 15px;
+    cursor: grab;
+    user-select: none;
+    transition: background .15s, border-left-color .15s, transform .15s, opacity .15s;
+  }
+  .dnd-item:active { cursor: grabbing; }
+  .dnd-handle { font-family: var(--mono); color: var(--ink-faint); margin-right: 10px; letter-spacing: -0.1em; }
+  .dnd-item.dragging { opacity: .35; transform: scale(.98); }
+  .dnd-item.drag-over { border-left-color: var(--accent); background: white; box-shadow: var(--shadow); }
+  .dnd-item.correct-pos   { border-left-color: var(--good); background: #e8f3ea; }
+  .dnd-item.incorrect-pos { border-left-color: var(--bad);  background: #f5e5e5; }
+
+  /* softmax demo */
+  .sm-block {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 18px;
+    align-items: center;
+    padding: 14px 16px;
+    margin: 10px 0;
+    background: var(--paper);
+    border: 1px solid var(--rule);
+    border-radius: 3px;
+    transition: all .3s;
+  }
+  .sm-block.processed {
+    border-color: var(--accent);
+    background: white;
+    box-shadow: var(--shadow);
+  }
+  .sm-tag {
+    font-family: var(--mono); font-size: 10px; font-weight: 600;
+    letter-spacing: 0.1em; color: var(--ink-faint); text-transform: uppercase;
+  }
+  .sm-vec {
+    font-family: var(--mono);
+    font-size: 14px;
+    color: var(--ink);
+    font-weight: 500;
+  }
+  .sm-state {
+    font-family: var(--mono); font-size: 12.5px;
+    background: var(--paper-warm);
+    padding: 12px 16px;
+    border-radius: 3px;
+    margin: 10px 0;
+    border-left: 3px solid var(--accent);
+    line-height: 1.7;
+  }
+  .sm-state .label { color: var(--ink-faint); font-size: 10px; letter-spacing: 0.1em; text-transform: uppercase; margin-right: 8px; }
+  .sm-state .val { color: var(--accent); font-weight: 600; }
+
+  /* end card */
+  .end-card {
+    background: var(--ink); color: var(--paper);
+    padding: 60px 48px; border-radius: 6px;
+    margin-top: 80px; text-align: center;
+  }
+  .end-card h2 { font-family: var(--serif); font-style: italic; font-weight: 400; font-size: 44px; line-height: 1.1; margin: 0 0 16px; color: var(--paper); letter-spacing: -0.01em; }
+  .end-card h2 em { color: var(--gold); font-style: italic; }
+  .end-card p { color: rgba(245,245,240,.72); max-width: 580px; margin: 0 auto 18px; font-size: 17px; }
+  .end-card .credits { font-family: var(--mono); font-size: 10px; letter-spacing: 0.14em; color: var(--ink-faint); text-transform: uppercase; margin-top: 40px; padding-top: 24px; border-top: 1px solid rgba(245,245,240,.1); }
+</style>
+</head>
+<body>
+<div class="app">
+  <button class="sidebar-toggle" onclick="document.querySelector('.sidebar').classList.toggle('open')">☰ Chapters</button>
+
+  <!-- ============== SIDEBAR ============== -->
+  <aside class="sidebar">
+    <div class="brand">Flash<br>Attention</div>
+    <div class="brand-sub">An IO-aware lecture</div>
+    <ul class="toc" id="toc">
+      <li><a href="#ch1"><span class="num">01</span>The bottleneck nobody wrote into the math</a></li>
+      <li><a href="#ch2"><span class="num">02</span>A GPU has two memories</a></li>
+      <li><a href="#ch3"><span class="num">03</span>What naive attention does to a GPU</a></li>
+      <li><a href="#ch4"><span class="num">04</span>The softmax that won't tile</a></li>
+      <li><a href="#ch5"><span class="num">05</span>The online softmax trick</a></li>
+      <li><a href="#ch6"><span class="num">06</span>Assembling the algorithm</a></li>
+      <li><a href="#ch7"><span class="num">07</span>The recomputation paradox</a></li>
+    </ul>
+    <div class="progress-track">
+      <div class="progress-label">Progress</div>
+      <div class="progress-bar"><div class="progress-fill" id="progress"></div></div>
+    </div>
+  </aside>
+
+  <main>
+
+    <!-- ============== HERO ============== -->
+    <section class="hero">
+      <div class="hero-eyebrow">NLP · LECTURE · ATTENTION SYSTEMS</div>
+      <h1 class="title">The bottleneck nobody wrote into the <em>math.</em></h1>
+      <p class="hero-lede">Standard attention has a clean four-line formula and an ugly secret: on a real graphics processing unit (GPU), most of the time isn't spent computing it — it's spent <em>moving it</em>. Flash attention is what happens when somebody finally takes that seriously.</p>
+      <div class="hero-meta">
+        <span>7 chapters</span>
+        <span>~25 min read</span>
+        <span>Based on Dao et al., 2022</span>
+      </div>
+    </section>
+
+    <!-- ============== CHAPTER 1 ============== -->
+    <section class="chapter" id="ch1">
+      <div class="chapter-mark">
+        <div class="chapter-num">Chapter 01</div>
+        <div class="chapter-rule"></div>
+      </div>
+      <h2 class="chapter-title">The bottleneck nobody wrote into the <em>math</em></h2>
+      <div class="chapter-tag">Hardware ≠ Math</div>
+
+      <p>If you've seen attention written down, it looks innocent. Three matrices — query (Q), key (K), value (V) — and one line of algebra:</p>
+
+      <blockquote>Attention(Q, K, V) = softmax(QKᵀ / √d) · V</blockquote>
+
+      <p>Four operations. Roughly 4N²d floating-point operations (FLOPs) for a sequence of length N. On an A100 graphics processing unit (GPU), which can do 312 trillion FLOPs per second, even a long sequence should finish in milliseconds. And yet — it doesn't. Training a transformer with long context is famously slow, and famously memory-hungry, and famously OOMs the moment you push N past a few thousand.</p>
+
+      <p>Something is wrong with this picture. Take a guess at what.</p>
+
+      <!-- Multiple choice -->
+      <div class="interactive thought">
+        <div class="prompt">When standard attention runs on a real GPU, where does most of the time actually go?</div>
+        <div class="choices">
+          <button class="choice" data-q="ch1-q1" data-correct="false">Multiplying Q by Kᵀ — that's the biggest matrix product.</button>
+          <button class="choice" data-q="ch1-q1" data-correct="false">Computing the softmax — exponentials are expensive.</button>
+          <button class="choice" data-q="ch1-q1" data-correct="true">Reading and writing the intermediate N×N matrices to GPU main memory.</button>
+          <button class="choice" data-q="ch1-q1" data-correct="false">Multiplying the attention weights by V at the end.</button>
+        </div>
+        <div class="feedback" id="fb-ch1-q1">
+          <strong>Correct intuition</strong>
+          The matrix multiplications are fast — GPUs are built for them. The softmax is small. The actual time-sink is the N×N attention matrix being written to main memory and then read back, twice. On an A100 at sequence length 1K, attention spends more wall-clock time on these reads and writes than on the matrix multiplications themselves.
+        </div>
+      </div>
+
+      <p>The mismatch has a name: modern GPUs are <strong>FLOP-rich and bandwidth-poor</strong>. The compute units sit around hungry while data crawls in from main memory. So if you want attention to go faster, you don't make the math cheaper — the math is already cheap. You make the data move less.</p>
+
+      <p>How big a win is on the table? Here is what Tri Dao and collaborators got at NeurIPS 2022, with no approximation — same outputs, exact attention, just rearranged:</p>
+
+      <div class="big-number">2–4×</div>
+      <div class="big-number-cap">end-to-end training speedup, exact attention</div>
+
+      <p>And the memory savings — which is what unlocked long-context models in the first place:</p>
+
+      <div class="big-number">10–20×</div>
+      <div class="big-number-cap">memory reduction at sequence length 2K–4K</div>
+
+      <p>Two facts you have to internalise before any of the rest makes sense:</p>
+
+      <div class="aside">
+        <div class="aside-label">Hold these in your head</div>
+        <p style="margin: 0;"><strong>(1)</strong> Attention is memory-bound on modern GPUs, not compute-bound. <strong>(2)</strong> Flash attention is <em>exact</em>. It produces the same numbers as the textbook formula. It just produces them with far fewer trips to main memory.</p>
+      </div>
+
+      <p>So we need to know what "main memory" means on a GPU, and why a trip to it is so expensive. That's where we start.</p>
+    </section>
+
+    <!-- ============== CHAPTER 2 ============== -->
+    <section class="chapter" id="ch2">
+      <div class="chapter-mark">
+        <div class="chapter-num">Chapter 02</div>
+        <div class="chapter-rule"></div>
+      </div>
+      <h2 class="chapter-title">A GPU has <em>two</em> memories</h2>
+      <div class="chapter-tag">The hardware view</div>
+
+      <p>When you talk about &ldquo;GPU memory&rdquo; in everyday language, you mean one number: maybe 40 gigabytes (GB) on an A100, or 80GB on the big one. That number is the high bandwidth memory (HBM). It's what fills up when you blow the batch size and get a CUDA out-of-memory error.</p>
+
+      <p>But HBM isn't the only memory on the chip. Each of the GPU's 108 streaming multiprocessors (SMs) — the actual compute units — has its own tiny, blazingly fast on-chip memory called static random access memory (SRAM, sometimes called shared memory). The numbers are jarring once you put them side by side.</p>
+
+      <div class="mem-diagram">
+        <div class="mem-tier">
+          <div class="mem-label">HBM<span class="mem-sub">Main GPU memory</span></div>
+          <div class="mem-bar-wrap">
+            <div class="mem-bar bw-hbm"></div>
+            <span class="mem-bar-cap">40–80 GB · 1.5–2.0 TB/s</span>
+          </div>
+        </div>
+        <div class="mem-tier">
+          <div class="mem-label">L2 cache<span class="mem-sub">Shared on-die</span></div>
+          <div class="mem-bar-wrap">
+            <div class="mem-bar bw-l2"></div>
+            <span class="mem-bar-cap">~40 MB · ~5 TB/s</span>
+          </div>
+        </div>
+        <div class="mem-tier">
+          <div class="mem-label">SRAM<span class="mem-sub">Per-SM, programmable</span></div>
+          <div class="mem-bar-wrap">
+            <div class="mem-bar bw-sram"></div>
+            <span class="mem-bar-cap">192 KB × 108 SMs · ~19 TB/s</span>
+          </div>
+        </div>
+      </div>
+
+      <p>SRAM is roughly <strong>10× faster</strong> than HBM and roughly <strong>200,000× smaller</strong>. That's the entire game. If your data lives in SRAM when you compute on it, you fly. If you have to keep round-tripping to HBM, you crawl.</p>
+
+      <p>And there's a second, equally important property of SRAM that L2 doesn't share:</p>
+
+      <div class="aside">
+        <div class="aside-label">Why we care about SRAM specifically</div>
+        <p style="margin: 0;">SRAM is <em>programmer-controlled</em>. The L2 cache also sits on-die and is also fast, but you can't tell it what to keep. SRAM you orchestrate explicitly — load these tiles, compute, write back. That's the lever flash attention pulls.</p>
+      </div>
+
+      <h3>The size constraint, made concrete</h3>
+
+      <p>Here's what makes the problem urgent. Take a single attention head with head dimension 64, and ask: how big is the attention score matrix S = QKᵀ?</p>
+
+      <div class="interactive">
+        <div class="prompt">Move the slider. For sequence length N, the attention matrix has N² entries (4 bytes each in float32). Watch how fast it leaves SRAM behind.</div>
+        <div class="slider-row">
+          <span class="slider-label">N = 128</span>
+          <input type="range" id="mem-slider" min="7" max="14" value="10" step="1">
+          <span class="slider-label">N = 16K</span>
+          <span class="slider-value" id="mem-N">N = 1024</span>
+        </div>
+        <div class="cc-output">
+          <div class="cc-output-label">Attention matrix size (one head, fp32)</div>
+          <div class="cc-output-value" id="mem-size">4.0 MB</div>
+          <div class="cc-bar"><div class="cc-bar-fill" id="mem-fill" style="width: 20%;"></div></div>
+        </div>
+        <p class="small" id="mem-msg" style="margin-top: 14px;">At N=1024 the attention matrix is 4 MB — already 20× too large for a single SM's 192 KB of SRAM. It lives in HBM by default.</p>
+      </div>
+
+      <p>And of course there isn't one head — there are many, in parallel, across many layers, with multiple sequences in the batch. The N×N matrix is the dominant memory cost in a transformer. It is also <em>completely intermediate</em>: you build it, you softmax it, you multiply it by V, and then you throw it away. Every byte of it crosses HBM ↔ compute twice.</p>
+
+      <p>Which raises an obvious question. If the attention matrix is just scratch, why are we storing the whole thing in HBM at all?</p>
+    </section>
+
+    <!-- ============== CHAPTER 3 ============== -->
+    <section class="chapter" id="ch3">
+      <div class="chapter-mark">
+        <div class="chapter-num">Chapter 03</div>
+        <div class="chapter-rule"></div>
+      </div>
+      <h2 class="chapter-title">What naive attention <em>actually</em> does to your GPU</h2>
+      <div class="chapter-tag">Trace the bytes</div>
+
+      <p>The textbook formula gives the impression that attention is one operation. On the GPU it's four, and each one round-trips through HBM. Let's trace exactly what gets read and written. Q, K, V each have shape (N, d).</p>
+
+      <div class="interactive demo">
+        <div class="prompt">Standard attention, byte by byte. Notice the pattern.</div>
+
+        <div class="step">
+          <div class="step-num">Step 1 — compute scores</div>
+          <div class="step-label">S = Q · Kᵀ</div>
+          <div class="io-grid">
+            <span>Read Q, K from HBM</span>
+            <span class="io-cost">2 · N · d</span>
+          </div>
+          <div class="io-grid">
+            <span>Write S to HBM</span>
+            <span class="io-cost heavy">N²</span>
+          </div>
+        </div>
+
+        <div class="step">
+          <div class="step-num">Step 2 — softmax row-wise</div>
+          <div class="step-label">P = softmax(S)</div>
+          <div class="io-grid">
+            <span>Read S from HBM</span>
+            <span class="io-cost heavy">N²</span>
+          </div>
+          <div class="io-grid">
+            <span>Write P to HBM</span>
+            <span class="io-cost heavy">N²</span>
+          </div>
+        </div>
+
+        <div class="step">
+          <div class="step-num">Step 3 — weight the values</div>
+          <div class="step-label">O = P · V</div>
+          <div class="io-grid">
+            <span>Read P, V from HBM</span>
+            <span class="io-cost heavy">N² + N · d</span>
+          </div>
+          <div class="io-grid">
+            <span>Write O to HBM</span>
+            <span class="io-cost">N · d</span>
+          </div>
+        </div>
+
+        <p class="small" style="margin-top: 18px;">Total HBM traffic ≈ <strong style="color: var(--accent);">3N² + 4Nd</strong> elements. When N is large, the N² terms dominate. The N×N matrix is read or written <em>three times</em>, and we don't even keep it — it's discarded after step 3.</p>
+      </div>
+
+      <p>Now look at the wasted motion. The matrix S is written in step 1 only to be read again in step 2. P is written in step 2 only to be read again in step 3. <strong>If the operations were fused</strong> — if S → P → ·V all happened without leaving the chip — we wouldn't need to materialize either of them in HBM.</p>
+
+      <p>That's the prize. Let's lock down where the cost actually concentrates before going for it.</p>
+
+      <div class="interactive quiz">
+        <div class="prompt">In the trace above, which single quantity dominates the HBM traffic at long sequence length?</div>
+        <div class="choices">
+          <button class="choice" data-q="ch3-q1" data-correct="false">Q and K, because they're the inputs.</button>
+          <button class="choice" data-q="ch3-q1" data-correct="false">V, because it's read alongside the huge P matrix.</button>
+          <button class="choice" data-q="ch3-q1" data-correct="true">The intermediate N×N matrices S and P, which are written and re-read but never kept.</button>
+          <button class="choice" data-q="ch3-q1" data-correct="false">The output O, because every position contributes to it.</button>
+        </div>
+        <div class="feedback" id="fb-ch3-q1">
+          <strong>Yes — and that's the lever</strong>
+          Q, K, V, and O are all (N, d) — they scale linearly in N. S and P are (N, N) — they scale <em>quadratically</em>. For N=4096 and d=64, that's a 64× difference per matrix. Avoiding the materialization of S and P in HBM is essentially the whole game.
+        </div>
+      </div>
+
+      <p>So the plan writes itself: keep S and P inside SRAM, never round-trip them through HBM, and fuse the whole pipeline into one CUDA kernel. Easy.</p>
+
+      <p>Except for one problem. SRAM is 192 KB. S is megabytes. You cannot fit the whole attention matrix inside SRAM — the entire premise of chapter 2 was that it doesn't fit. So we'd have to process S in <em>tiles</em>, computing a chunk at a time. Which would be fine, except for the softmax. The softmax wants to see the whole row before it can normalize.</p>
+
+      <p>That's the puzzle that has to be cracked.</p>
+    </section>
+
+    <!-- ============== CHAPTER 4 ============== -->
+    <section class="chapter" id="ch4">
+      <div class="chapter-mark">
+        <div class="chapter-num">Chapter 04</div>
+        <div class="chapter-rule"></div>
+      </div>
+      <h2 class="chapter-title">The softmax that won't <em>tile</em></h2>
+      <div class="chapter-tag">Why the obvious fix fails</div>
+
+      <p>Imagine you're computing one row of the attention output. The score vector has N entries, and the softmax is:</p>
+
+      <div class="htr-formula">
+        softmax(x)ᵢ = exp(xᵢ) / ∑ⱼ exp(xⱼ)
+      </div>
+
+      <p>In practice we always subtract the maximum first, to keep the exponentials from overflowing — exp(100) is already infinity in float16. So the actual formula used everywhere is:</p>
+
+      <div class="htr-formula">
+        softmax(x)ᵢ = exp(xᵢ − m) / ∑ⱼ exp(xⱼ − m),&nbsp;&nbsp; m = max(x)
+      </div>
+
+      <p>Now suppose you want to process this row in two tiles — first half, then second half — because the whole row won't fit in SRAM. What goes wrong?</p>
+
+      <div class="interactive thought">
+        <div class="prompt">You compute the softmax of the first half of x using its own maximum. What's the catch when the second half arrives?</div>
+        <div class="choices">
+          <button class="choice" data-q="ch4-q1" data-correct="false">Nothing — softmax is row-wise, so each tile is independent.</button>
+          <button class="choice" data-q="ch4-q1" data-correct="true">The denominator depends on every element; tile 2 may contain a larger value than tile 1, invalidating both the max and the sum you already computed.</button>
+          <button class="choice" data-q="ch4-q1" data-correct="false">The numerator changes — exp() doesn't compose across tiles.</button>
+          <button class="choice" data-q="ch4-q1" data-correct="false">Floating-point precision drifts between the two halves.</button>
+        </div>
+        <div class="feedback" id="fb-ch4-q1">
+          <strong>That's the trap</strong>
+          The softmax denominator is a sum over the <em>entire row</em>, and the numerator subtracts the <em>entire row's</em> maximum. Tile 1's max might be 3, tile 2's max might be 7 — now tile 1's exponentials are all computed with the wrong reference point and tile 1's partial sum is wrong too. You can't just sum the partial softmaxes; you'd be summing apples and pears.
+        </div>
+      </div>
+
+      <p>This is why approximate attention methods were the only thing on the table for years. Linformer, Reformer, Performer, sparse attention — all of them get around the global softmax by approximating it somehow, trading accuracy for tractability. None of them produced consistent wall-clock speedups, because the GPU memory cost wasn't really their target.</p>
+
+      <p>Flash attention's contribution begins here: it observes that the global softmax <em>can</em> be computed incrementally over tiles, with a small bit of bookkeeping. The result is exact — bit-equivalent (up to floating-point reordering) to the textbook softmax. Take 30 seconds: what minimal pieces of state would you have to carry between tiles to do this?</p>
+
+      <div class="interactive thought">
+        <div class="prompt">What's the smallest set of running statistics you'd need to carry from tile 1 into tile 2 to correct the softmax later?</div>
+        <button class="btn ghost" onclick="document.getElementById('reveal-ch4').classList.add('open')">Reveal the answer</button>
+        <div class="reveal-content" id="reveal-ch4">
+          <p style="margin-top: 16px;">Just two scalars per row:</p>
+          <ul style="margin: 8px 0 16px 18px; padding: 0;">
+            <li><strong>m</strong> — the running max of all values seen so far</li>
+            <li><strong>ℓ</strong> — the running sum of <em>exp(value − m)</em> over all values seen so far</li>
+          </ul>
+          <p style="margin: 0;">When a new tile arrives, you update both. When m changes (because the new tile contained a larger value), you also need to rescale ℓ to keep the reference point consistent. That rescale is the magic.</p>
+        </div>
+      </div>
+
+      <p>Two scalars per row of the attention matrix. That's the entire price you pay to avoid materializing the N×N matrix in HBM. The next chapter is just doing the algebra carefully.</p>
+    </section>
+
+    <!-- ============== CHAPTER 5 ============== -->
+    <section class="chapter" id="ch5">
+      <div class="chapter-mark">
+        <div class="chapter-num">Chapter 05</div>
+        <div class="chapter-rule"></div>
+      </div>
+      <h2 class="chapter-title">The <em>online</em> softmax trick</h2>
+      <div class="chapter-tag">The mathematical core</div>
+
+      <p>Here's the algebra. Suppose you have already processed some tiles and your running state is (m, ℓ, O), where O is the running un-normalized weighted sum exp(xⱼ − m) · vⱼ. A new tile arrives with values <code>x_new</code> and corresponding <code>v_new</code>. You update in three lines:</p>
+
+      <div class="htr-formula" style="text-align: left; font-size: 14.5px;">
+        m′ = max(m, max(x_new))<br>
+        ℓ′ = exp(m − m′) · ℓ &nbsp;+&nbsp; ∑ exp(x_new − m′)<br>
+        O′ = exp(m − m′) · O &nbsp;+&nbsp; ∑ exp(x_new − m′) · v_new
+      </div>
+
+      <p>The trick is the <code>exp(m − m′)</code> factor. Whenever the max grows, every term you accumulated before was computed relative to the <em>old</em> reference. Multiplying by exp(m − m′) shifts them to the new reference. Algebraically identical to having seen all the values at once — but computed one tile at a time. At the end you divide O by ℓ and that's your softmax-weighted output.</p>
+
+      <p>That's the entire mathematical content of flash attention. Everything else is hardware. Let's walk through a real example to feel why it works.</p>
+
+      <div class="interactive demo">
+        <div class="prompt">Step through a four-element row in two tiles. Values: <code>x = [1, 3, 2, 5]</code>, corresponding <code>v = [1, 2, 3, 4]</code>. Watch the state update.</div>
+
+        <div class="sm-state" id="sm-state-display">
+          <span class="label">m</span><span class="val" id="sm-m">−∞</span> &nbsp; · &nbsp;
+          <span class="label">ℓ</span><span class="val" id="sm-l">0</span> &nbsp; · &nbsp;
+          <span class="label">O</span><span class="val" id="sm-O">0</span>
+        </div>
+
+        <div class="sm-block" data-block="1">
+          <span class="sm-tag">Tile 1</span>
+          <span class="sm-vec">x = [1, 3], &nbsp; v = [1, 2]</span>
+        </div>
+        <div class="sm-block" data-block="2">
+          <span class="sm-tag">Tile 2</span>
+          <span class="sm-vec">x = [2, 5], &nbsp; v = [3, 4]</span>
+        </div>
+
+        <div class="row" style="margin-top: 16px;">
+          <button class="btn" id="sm-next">Process next tile</button>
+          <button class="btn ghost" id="sm-reset">Reset</button>
+        </div>
+
+        <div class="feedback" id="sm-feedback"></div>
+      </div>
+
+      <p>If you stepped all the way through, your final answer was <strong style="color: var(--accent);">3.688</strong> — and the standard softmax, computed in one shot over all four values, gives the same answer. Reveal the side-by-side to confirm:</p>
+
+      <div class="interactive thought">
+        <div class="prompt">The textbook softmax over the full row gives:</div>
+        <button class="btn ghost" onclick="document.getElementById('reveal-ch5').classList.add('open')">Reveal the textbook computation</button>
+        <div class="reveal-content" id="reveal-ch5">
+          <div style="margin-top: 16px; font-family: var(--mono); font-size: 13.5px; background: var(--paper-warm); padding: 16px 18px; border-radius: 3px; line-height: 1.9;">
+            x = [1, 3, 2, 5],&nbsp; max(x) = 5<br>
+            exp(x − 5) = [exp(−4), exp(−2), exp(−3), exp(0)] ≈ [0.018, 0.135, 0.050, 1.000]<br>
+            ℓ = 0.018 + 0.135 + 0.050 + 1.000 = <span style="color: var(--accent); font-weight: 600;">1.203</span><br>
+            softmax(x) ≈ [0.015, 0.112, 0.041, 0.831]<br>
+            O = 0.015·1 + 0.112·2 + 0.041·3 + 0.831·4 = <span style="color: var(--accent); font-weight: 600;">3.688</span>
+          </div>
+          <p style="margin: 16px 0 0;">Identical ℓ. Identical O. The online version produced the same answer, but it never had to hold all four exponentials at once. The intermediate softmax of tile 1 — when we briefly thought the max was 3 — got <em>corrected</em> when tile 2 revealed the true max of 5. That correction is the exp(m − m′) rescale.</p>
+        </div>
+      </div>
+
+      <p>One more piece of intuition. Notice that the running state is constant-size — m, ℓ, and O — regardless of how many tiles we feed through. That's what makes the whole thing fit in SRAM. No matter how long the sequence, the bookkeeping is O(1) per row of the output.</p>
+
+      <div class="aside">
+        <div class="aside-label">A historical note</div>
+        <p style="margin: 0;">The online softmax recurrence wasn't invented for flash attention. NVIDIA's Maxim Milakov and Natalia Gimelshein published it in 2018 for a different reason — speeding up softmax itself. Flash attention is what happens when you realise this same trick lets you fuse softmax into the rest of attention, and that the prize is much bigger than just the softmax kernel.</p>
+      </div>
+    </section>
+
+    <!-- ============== CHAPTER 6 ============== -->
+    <section class="chapter" id="ch6">
+      <div class="chapter-mark">
+        <div class="chapter-num">Chapter 06</div>
+        <div class="chapter-rule"></div>
+      </div>
+      <h2 class="chapter-title">Assembling the <em>algorithm</em></h2>
+      <div class="chapter-tag">Tiling × online softmax = flash</div>
+
+      <p>We have all the pieces. Tile Q, K, V into blocks small enough to fit in SRAM. Use online softmax to compute the attention output one tile of K, V at a time without ever materializing S or P in HBM. Here's the full algorithm — hover any highlighted line to see what it's doing.</p>
+
+      <div class="pseudocode">
+<span class="cm"># Inputs Q, K, V in HBM with shape (N, d).</span>
+<span class="cm"># SRAM size M is fixed by the hardware.</span>
+
+Bc = ⌈M / 4d⌉, &nbsp;Br = min(Bc, d)             <span class="cm"># pick block sizes that fit in SRAM</span>
+Split Q into Tr blocks Qᵢ of size (Br, d)
+Split K, V into Tc blocks Kⱼ, Vⱼ of size (Bc, d)
+
+<span class="kw">for</span> i = 1 .. Tr:                                        <span class="cm"># outer loop over output rows</span>
+  <span class="hl" data-info="Q_i is small — Br rows of dimension d. Once it's in SRAM it stays there for the whole inner loop.">Load Qᵢ from HBM to SRAM</span>
+  <span class="indent">Init Oᵢ ← 0, ℓᵢ ← 0, mᵢ ← −∞ &nbsp;<span class="cm">(in SRAM)</span></span>
+
+  <span class="indent kw">for</span> j = 1 .. Tc:                                      <span class="cm"># inner loop over key/value blocks</span>
+    <span class="indent2"><span class="hl" data-info="Bring one tile of K and V on-chip. We'll throw it out after this iteration.">Load Kⱼ, Vⱼ from HBM to SRAM</span></span>
+    <span class="indent2"><span class="hl" data-info="A small (Br × Bc) matrix product, entirely in SRAM. Never written to HBM.">Sᵢⱼ = Qᵢ · Kⱼᵀ &nbsp;<span class="cm">(in SRAM)</span></span></span>
+    <span class="indent2"><span class="hl" data-info="The online softmax update — three lines that correct the running state for this new tile, reconciling the max.">m̃ = max(mᵢ, rowmax(Sᵢⱼ))</span></span>
+    <span class="indent2">P̃ᵢⱼ = exp(Sᵢⱼ − m̃)</span>
+    <span class="indent2">ℓ̃ = exp(mᵢ − m̃)·ℓᵢ + rowsum(P̃ᵢⱼ)</span>
+    <span class="indent2"><span class="hl" data-info="The output accumulator gets the same rescale. After all inner iterations finish, it's exactly the un-normalized weighted sum we want.">Oᵢ = exp(mᵢ − m̃)·Oᵢ + P̃ᵢⱼ · Vⱼ</span></span>
+    <span class="indent2">mᵢ ← m̃, &nbsp;ℓᵢ ← ℓ̃</span>
+
+  <span class="indent"><span class="hl" data-info="Single final divide by ℓ turns the accumulator into the softmax-weighted output. Then write back. This is the ONLY HBM write per output row.">Write Oᵢ ← Oᵢ / ℓᵢ to HBM</span></span>
+  <span class="indent">Write mᵢ, ℓᵢ to HBM &nbsp;<span class="cm">(needed for backward)</span></span>
+      </div>
+
+      <div class="htr-info" id="algo-info">Hover any highlighted line above to see what's happening.</div>
+
+      <h3>How much HBM traffic did we save?</h3>
+
+      <p>Counting carefully, the algorithm reads Q once, reads each block of K and V once per row block, and writes O once. Standard attention reads/writes the N×N matrix three times. The total HBM accesses come out as:</p>
+
+      <div class="htr-formula" style="font-size: 16px;">
+        Standard: Θ(N² + N·d)&nbsp;&nbsp;&nbsp;·&nbsp;&nbsp;&nbsp;Flash: Θ(N²·d² / M)
+      </div>
+
+      <p>For typical values — head dimension d=64, SRAM block size M≈100KB — the ratio d² / M is small enough that flash attention does <em>fewer</em> HBM accesses, often by 5–20×. And Dao et al. prove a matching lower bound: no exact attention algorithm can do asymptotically better for a range of SRAM sizes.</p>
+
+      <div class="interactive">
+        <div class="prompt">Move the sliders. Watch how the HBM-access ratio (standard ÷ flash) changes with sequence length and SRAM size.</div>
+        <div class="cc-grid">
+          <div class="cc-row">
+            <span class="slider-label">N</span>
+            <input type="range" id="fa-N" min="9" max="15" value="12" step="1">
+            <span class="slider-value" id="fa-N-v">4096</span>
+          </div>
+          <div class="cc-row">
+            <span class="slider-label">SRAM (KB)</span>
+            <input type="range" id="fa-M" min="16" max="256" value="100" step="4">
+            <span class="slider-value" id="fa-M-v">100</span>
+          </div>
+        </div>
+        <div class="cc-output">
+          <div class="cc-output-label">Standard ÷ Flash HBM accesses</div>
+          <div class="cc-output-value" id="fa-ratio">12.5×</div>
+          <div class="cc-bar"><div class="cc-bar-fill" id="fa-bar" style="width: 60%;"></div></div>
+        </div>
+        <p class="small" id="fa-msg" style="margin-top: 14px;">At N=4096 with 100 KB of SRAM, flash attention does about 12× fewer HBM accesses than standard. Larger SRAM helps. Larger N helps even more.</p>
+      </div>
+
+      <p>That's the forward pass, end to end. But the backward pass is where the design has to do something genuinely strange.</p>
+    </section>
+
+    <!-- ============== CHAPTER 7 ============== -->
+    <section class="chapter" id="ch7">
+      <div class="chapter-mark">
+        <div class="chapter-num">Chapter 07</div>
+        <div class="chapter-rule"></div>
+      </div>
+      <h2 class="chapter-title">The recomputation <em>paradox</em></h2>
+      <div class="chapter-tag">Trading FLOPs for memory wins</div>
+
+      <p>Standard attention's backward pass needs the attention matrix P. Why? Because the gradient of the output with respect to V is Pᵀ · dO, and the gradient with respect to S involves P itself. The textbook approach is: keep P in HBM during the forward pass, then read it back during the backward pass.</p>
+
+      <p>Flash attention can't do that. It never materialized P. So how does it get the gradients?</p>
+
+      <div class="interactive thought">
+        <div class="prompt">Flash attention saves only (mᵢ, ℓᵢ) per output row — O(N) extra memory, not O(N²). How does the backward pass reconstruct what it needs?</div>
+        <div class="choices">
+          <button class="choice" data-q="ch7-q1" data-correct="false">It stores P in compressed form using sparsity.</button>
+          <button class="choice" data-q="ch7-q1" data-correct="false">It approximates the gradients using only ℓ and m.</button>
+          <button class="choice" data-q="ch7-q1" data-correct="true">It re-computes each block of P from scratch during the backward pass, using Q, K, m, and ℓ.</button>
+          <button class="choice" data-q="ch7-q1" data-correct="false">It uses the chain rule to skip the attention matrix entirely.</button>
+        </div>
+        <div class="feedback" id="fb-ch7-q1">
+          <strong>Right — and it's faster anyway</strong>
+          The backward kernel re-tiles Q and K, recomputes each block Sᵢⱼ = Qᵢ · Kⱼᵀ, applies exp using the saved mᵢ and divides by ℓᵢ. That gives back exactly the same Pᵢⱼ that the forward pass used, on the fly. <em>This costs extra FLOPs — but it costs zero HBM bandwidth for P.</em> On modern GPUs, FLOPs are basically free compared to HBM accesses, so this trade is a massive win.
+        </div>
+      </div>
+
+      <p>This is what flash attention's recomputation strategy looks like in concept:</p>
+
+      <blockquote>Don't store anything you can cheaply reproduce. Especially if storing it costs HBM bandwidth and reproducing it only costs FLOPs.</blockquote>
+
+      <p>You've now seen all four design ideas. Drag them into order from "most central to the speedup" to "least central". You'll know how to rank them when you compare them side by side.</p>
+
+      <div class="interactive quiz">
+        <div class="prompt">Drag in order: which idea contributes <em>most</em> to flash attention's speedup, and which <em>least</em>?</div>
+        <ul class="dnd-list" id="dnd-list">
+          <li class="dnd-item" draggable="true" data-id="TILING"><span class="dnd-handle">⋮⋮</span> Tiling Q, K, V into blocks that fit in SRAM</li>
+          <li class="dnd-item" draggable="true" data-id="ONLINE"><span class="dnd-handle">⋮⋮</span> Online softmax (exp(m − m′) rescaling)</li>
+          <li class="dnd-item" draggable="true" data-id="FUSION"><span class="dnd-handle">⋮⋮</span> Kernel fusion — all four ops in one CUDA kernel</li>
+          <li class="dnd-item" draggable="true" data-id="RECOMP"><span class="dnd-handle">⋮⋮</span> Recomputing P in the backward pass instead of storing it</li>
+        </ul>
+        <div class="row" style="margin-top: 12px;">
+          <button class="btn" onclick="checkDnd()">Check order</button>
+          <button class="btn ghost" onclick="resetDnd()">Reset</button>
+        </div>
+        <p class="small" id="dnd-feedback" style="margin-top: 14px;"></p>
+      </div>
+
+      <h3>What it bought us</h3>
+
+      <p>Flash attention shipped in 2022 and was absorbed into virtually every transformer library within a year. PyTorch, JAX, Hugging Face, Megatron — all of them. Newer versions (FlashAttention-2 in 2023, FlashAttention-3 in 2024 for the H100) push utilization higher and add support for FP8 and asynchronous tensor cores. But the v1 numbers from the original paper still tell the story:</p>
+
+      <div class="big-number">7.6×</div>
+      <div class="big-number-cap">attention kernel speedup vs. PyTorch on GPT-2</div>
+
+      <p>And on real training runs, not just microbenchmarks:</p>
+
+      <div class="big-number">3×</div>
+      <div class="big-number-cap">end-to-end GPT-2 training speedup, no quality loss</div>
+
+      <p>The downstream effect is bigger than the benchmark. The O(N²) memory cost of attention was what kept transformer context windows at 1K–2K tokens for years. Flash attention made the memory cost <strong>O(N)</strong>. Within two years of its release, 8K, 32K, 100K, and million-token context models all became practical. The long-context era runs on this algorithm.</p>
+
+      <div class="interactive quiz">
+        <div class="prompt">Synthesis. Suppose someone tells you they've invented a new attention variant that uses <em>less</em> compute than standard attention but the same amount of HBM bandwidth. Compared to flash attention on an A100, what should you expect?</div>
+        <div class="choices">
+          <button class="choice" data-q="ch7-q2" data-correct="false">Faster, because fewer FLOPs always means faster.</button>
+          <button class="choice" data-q="ch7-q2" data-correct="true">Probably slower, because attention is memory-bound on this hardware and they didn't address the bottleneck.</button>
+          <button class="choice" data-q="ch7-q2" data-correct="false">The same speed — FLOPs and bandwidth are interchangeable.</button>
+          <button class="choice" data-q="ch7-q2" data-correct="false">Faster, because less compute always means less memory pressure.</button>
+        </div>
+        <div class="feedback" id="fb-ch7-q2">
+          <strong>That's the lesson</strong>
+          This is exactly why the approximate-attention literature — Linformer, Performer, Reformer — kept claiming theoretical speedups but failing to beat standard attention in wall-clock time. They reduced FLOPs in a regime where FLOPs weren't the bottleneck. Flash attention attacked the actual constraint, with an exact algorithm, and that's why it won. <em>Hardware is a part of the algorithm.</em>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============== END CARD ============== -->
+    <div class="end-card">
+      <h2>You can now <em>defend</em> flash attention.</h2>
+      <p>You know that attention is memory-bound, not compute-bound; that HBM and SRAM differ by 10× in speed and 200,000× in size; that the online softmax recurrence needs only two scalars per row; and that recomputation beats storage when FLOPs are cheaper than bandwidth.</p>
+      <p style="margin-top: 24px;">Worth following up on: <em>FlashAttention-2's parallelization fix, FlashAttention-3's H100 asynchrony, and PagedAttention for inference KV-cache.</em></p>
+      <div class="credits">Dao, Fu, Ermon, Rudra, Ré · NeurIPS 2022 · arXiv 2205.14135</div>
+    </div>
+
+  </main>
+</div>
+
+<script>
+'use strict';
+
+/* ============== PROGRESS TRACKING ============== */
+const sections = document.querySelectorAll('.chapter');
+const tocLinks = document.querySelectorAll('.toc a');
+const progressFill = document.getElementById('progress');
+
+function updateProgress() {
+  const winTop = window.scrollY + window.innerHeight * 0.35;
+  let active = -1;
+  sections.forEach((s, i) => { if (s.offsetTop <= winTop) active = i; });
+  tocLinks.forEach((a, i) => a.classList.toggle('active', i === active));
+  const totalH = document.body.scrollHeight - window.innerHeight;
+  const pct = Math.min(100, Math.max(0, (window.scrollY / totalH) * 100));
+  progressFill.style.width = pct + '%';
+}
+window.addEventListener('scroll', updateProgress, { passive: true });
+window.addEventListener('load', updateProgress);
+
+tocLinks.forEach(a => {
+  a.addEventListener('click', e => {
+    e.preventDefault();
+    const target = document.querySelector(a.getAttribute('href'));
+    if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    document.querySelector('.sidebar').classList.remove('open');
+  });
+});
+
+/* ============== MULTIPLE CHOICE ============== */
+document.querySelectorAll('.choice').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const q = btn.dataset.q;
+    const correct = btn.dataset.correct === 'true';
+    const allInQ = document.querySelectorAll(`.choice[data-q="${q}"]`);
+    allInQ.forEach(c => { c.classList.remove('correct', 'incorrect'); c.disabled = true; });
+    btn.classList.add(correct ? 'correct' : 'incorrect');
+    if (!correct) {
+      allInQ.forEach(c => { if (c.dataset.correct === 'true') c.classList.add('correct'); });
+    }
+    const fb = document.getElementById('fb-' + q);
+    if (fb) fb.classList.add('show');
+  });
+});
+
+/* ============== CHAPTER 2: SEQUENCE LENGTH → ATTENTION MATRIX SIZE ============== */
+(function(){
+  const slider = document.getElementById('mem-slider');
+  const NLabel = document.getElementById('mem-N');
+  const sizeLabel = document.getElementById('mem-size');
+  const fill = document.getElementById('mem-fill');
+  const msg = document.getElementById('mem-msg');
+  if (!slider) return;
+
+  function fmtBytes(n) {
+    if (n < 1024) return n.toFixed(0) + ' B';
+    if (n < 1024 * 1024) return (n/1024).toFixed(1) + ' KB';
+    if (n < 1024 * 1024 * 1024) return (n/(1024*1024)).toFixed(1) + ' MB';
+    return (n/(1024*1024*1024)).toFixed(2) + ' GB';
+  }
+  function update() {
+    const exp = parseInt(slider.value);
+    const N = Math.pow(2, exp);
+    const bytes = N * N * 4;       // fp32
+    const sramBytes = 192 * 1024;  // per SM
+    NLabel.textContent = 'N = ' + (N >= 1024 ? (N/1024)+'K' : N);
+    sizeLabel.textContent = fmtBytes(bytes);
+    // log-scale bar capped at ~2GB
+    const pct = Math.min(100, Math.log2(bytes / 1024) / Math.log2(2*1024*1024) * 100);
+    fill.style.width = pct + '%';
+
+    const ratio = bytes / sramBytes;
+    if (ratio < 1) {
+      msg.innerHTML = `At N=${N}, the matrix fits in one SM's SRAM (${fmtBytes(sramBytes)}). This regime is tiny — real transformers never sit here.`;
+    } else if (ratio < 100) {
+      msg.innerHTML = `At N=${N}, the matrix is <strong>${ratio.toFixed(0)}× larger</strong> than one SM's SRAM. It must live in HBM.`;
+    } else {
+      msg.innerHTML = `At N=${N}, the matrix is <strong>${(ratio/1000).toFixed(0)}K× larger</strong> than one SM's SRAM. Storing it in HBM for every layer and every head is the OOM you keep hitting.`;
+    }
+  }
+  slider.addEventListener('input', update);
+  update();
+})();
+
+/* ============== CHAPTER 5: ONLINE SOFTMAX STEP-THROUGH ============== */
+(function(){
+  const next = document.getElementById('sm-next');
+  const reset = document.getElementById('sm-reset');
+  const fb = document.getElementById('sm-feedback');
+  if (!next) return;
+
+  const mEl = document.getElementById('sm-m');
+  const lEl = document.getElementById('sm-l');
+  const OEl = document.getElementById('sm-O');
+  const block1 = document.querySelector('.sm-block[data-block="1"]');
+  const block2 = document.querySelector('.sm-block[data-block="2"]');
+
+  // Pre-computed states for clarity (matches the worked example)
+  const states = [
+    { m: '−∞', l: '0', O: '0', desc: '' },
+    {
+      m: '3', l: '1.1353', O: '2.1353',
+      desc: '<strong>After tile 1.</strong> max(1, 3) = 3, so m updates to 3. ℓ = exp(1−3) + exp(3−3) = 0.1353 + 1 = 1.1353. O = 0.1353·1 + 1·2 = 2.1353.'
+    },
+    {
+      m: '5', l: '1.2034', O: '4.4393',
+      desc: '<strong>After tile 2.</strong> Tile 2 contains 5 > old max 3, so m updates to 5. The rescale factor is exp(3−5) = 0.1353. ℓ = 0.1353·1.1353 + exp(2−5) + exp(5−5) = 0.1536 + 0.0498 + 1 = 1.2034. O = 0.1353·2.1353 + 0.0498·3 + 1·4 = 4.4393.'
+    },
+    {
+      m: '5', l: '1.2034', O: '3.688',
+      desc: '<strong>Normalized.</strong> Divide accumulator by ℓ: O = 4.4393 / 1.2034 = <strong style="color: var(--accent);">3.688</strong>. This is the final softmax-weighted output.'
+    }
+  ];
+
+  let step = 0;
+
+  function render() {
+    const s = states[step];
+    mEl.textContent = s.m;
+    lEl.textContent = s.l;
+    OEl.textContent = s.O;
+    block1.classList.toggle('processed', step >= 1);
+    block2.classList.toggle('processed', step >= 2);
+    if (s.desc) { fb.innerHTML = s.desc; fb.classList.add('show'); }
+    else { fb.classList.remove('show'); }
+
+    if (step === 0) next.textContent = 'Process tile 1';
+    else if (step === 1) next.textContent = 'Process tile 2';
+    else if (step === 2) next.textContent = 'Normalize (divide by ℓ)';
+    else { next.textContent = 'Done — try Reset'; next.disabled = true; }
+  }
+
+  next.addEventListener('click', () => {
+    if (step >= states.length - 1) return;
+    step++;
+    render();
+  });
+  reset.addEventListener('click', () => {
+    step = 0; next.disabled = false; render();
+  });
+  render();
+})();
+
+/* ============== CHAPTER 6: PSEUDOCODE HOVER-TO-REVEAL ============== */
+(function(){
+  const info = document.getElementById('algo-info');
+  if (!info) return;
+  document.querySelectorAll('.pseudocode .hl').forEach(el => {
+    const show = () => {
+      document.querySelectorAll('.pseudocode .hl').forEach(x => x.classList.remove('active'));
+      el.classList.add('active');
+      info.textContent = el.dataset.info;
+      info.classList.add('has-info');
+    };
+    el.addEventListener('mouseenter', show);
+    el.addEventListener('focus', show);
+    el.addEventListener('click', show);
+    el.setAttribute('tabindex', '0');
+  });
+})();
+
+/* ============== CHAPTER 6: FLASH vs STANDARD HBM RATIO ============== */
+(function(){
+  const nSlider = document.getElementById('fa-N');
+  const mSlider = document.getElementById('fa-M');
+  const nLabel = document.getElementById('fa-N-v');
+  const mLabel = document.getElementById('fa-M-v');
+  const ratioEl = document.getElementById('fa-ratio');
+  const bar = document.getElementById('fa-bar');
+  const msg = document.getElementById('fa-msg');
+  if (!nSlider) return;
+
+  function update() {
+    const N = Math.pow(2, parseInt(nSlider.value));
+    const Mkb = parseInt(mSlider.value);
+    const M = Mkb * 1024 / 4;  // SRAM size in fp32 elements
+    const d = 64;
+    // Standard:  ~ 3 N^2 + 4 N d
+    // Flash:    ~ N^2 d^2 / M  (asymptotic, ignoring constants)
+    const std = 3 * N * N + 4 * N * d;
+    const flash = (N * N * d * d) / M + 2 * N * d;  // small additive term for I/O of Q, O
+    const ratio = std / flash;
+    nLabel.textContent = N >= 1024 ? (N/1024)+'K' : N;
+    mLabel.textContent = Mkb;
+    ratioEl.textContent = ratio.toFixed(1) + '×';
+    bar.style.width = Math.min(100, ratio * 5) + '%';
+
+    if (ratio < 1.5) {
+      msg.innerHTML = `At this combination, flash attention only does ~${ratio.toFixed(1)}× fewer HBM accesses. <strong>Short sequences or tiny SRAM rob the algorithm of its advantage.</strong>`;
+    } else if (ratio < 8) {
+      msg.innerHTML = `Flash attention does about <strong>${ratio.toFixed(1)}× fewer HBM accesses</strong> than standard at N=${N}. This is the regime where most transformers operate today.`;
+    } else {
+      msg.innerHTML = `<strong>${ratio.toFixed(0)}× fewer HBM accesses.</strong> At long sequences and reasonable SRAM, the gap is huge — and the algorithm hits the proven lower bound.`;
+    }
+  }
+  nSlider.addEventListener('input', update);
+  mSlider.addEventListener('input', update);
+  update();
+})();
+
+/* ============== CHAPTER 7: DRAG-TO-REORDER ============== */
+const dndExpected = ['TILING', 'ONLINE', 'RECOMP', 'FUSION'];
+const dndList = document.getElementById('dnd-list');
+let dragSrc = null;
+
+if (dndList) {
+  dndList.querySelectorAll('.dnd-item').forEach(it => {
+    it.addEventListener('dragstart', e => {
+      dragSrc = it;
+      it.classList.add('dragging');
+      e.dataTransfer.effectAllowed = 'move';
+    });
+    it.addEventListener('dragend', () => {
+      it.classList.remove('dragging');
+      dndList.querySelectorAll('.dnd-item').forEach(x => x.classList.remove('drag-over'));
+    });
+    it.addEventListener('dragover', e => {
+      e.preventDefault();
+      if (it !== dragSrc) it.classList.add('drag-over');
+    });
+    it.addEventListener('dragleave', () => it.classList.remove('drag-over'));
+    it.addEventListener('drop', e => {
+      e.preventDefault();
+      it.classList.remove('drag-over');
+      if (!dragSrc || dragSrc === it) return;
+      const items = Array.from(dndList.children);
+      const srcIdx = items.indexOf(dragSrc);
+      const dstIdx = items.indexOf(it);
+      if (srcIdx < dstIdx) dndList.insertBefore(dragSrc, it.nextSibling);
+      else                 dndList.insertBefore(dragSrc, it);
+    });
+  });
+}
+
+function checkDnd() {
+  const current = Array.from(dndList.children).map(el => el.dataset.id);
+  let matches = 0;
+  Array.from(dndList.children).forEach((el, i) => {
+    el.classList.remove('correct-pos', 'incorrect-pos');
+    if (current[i] === dndExpected[i]) { el.classList.add('correct-pos'); matches++; }
+    else                                  el.classList.add('incorrect-pos');
+  });
+  const fb = document.getElementById('dnd-feedback');
+  if (matches === dndExpected.length) {
+    fb.style.color = 'var(--good)';
+    fb.innerHTML = '<strong>Perfect.</strong> Tiling is the foundation — without blocks small enough for SRAM, nothing else matters. The online softmax is what makes tiling <em>possible</em> for attention (the puzzle of chapter 4). Recomputation extends the win to the backward pass. Kernel fusion is real engineering work but it\'s the smallest conceptual leap — once everything lives in SRAM, fusing is natural.';
+  } else {
+    fb.style.color = 'var(--warn)';
+    fb.innerHTML = `<strong>${matches}/4 in place.</strong> Expected order: tiling → online softmax → recomputation → kernel fusion. Tiling unlocks SRAM. Online softmax unlocks <em>attention</em> tiling specifically. Recomputation extends the savings to backward. Fusion is necessary engineering but follows from the rest.`;
+  }
+}
+
+function resetDnd() {
+  ['TILING','ONLINE','FUSION','RECOMP'].forEach(id => {
+    const el = dndList.querySelector(`[data-id="${id}"]`);
+    el.classList.remove('correct-pos', 'incorrect-pos');
+    dndList.appendChild(el);
+  });
+  document.getElementById('dnd-feedback').textContent = '';
+}
+
+</script>
+</body>
+</html>
